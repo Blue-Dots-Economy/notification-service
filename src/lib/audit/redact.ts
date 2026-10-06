@@ -39,10 +39,11 @@ export function isOtpTemplate(templateId: unknown): boolean {
  * recipients and the variable names only, and no job copy, so they are not
  * recoverable after a Redis loss (the user requests a new code).
  *
- * The decision keys on `audit.redactValues`, set once at accept, not on the
- * job's current priority: a DLQ replay may move a job to 'other', and it must
- * stay redacted. Without the flag the priority decides. An OTP template is
- * redacted whatever the flag or priority says.
+ * The decision keys on `audit.redactValues`, set once at /v1/notify (urgent
+ * priority, or a template with a sensitive variable), not on the job's current
+ * priority: a DLQ replay may move a job to 'other', and it must stay redacted.
+ * Without the flag the priority decides. An OTP template id is redacted
+ * whatever the flag or priority says.
  */
 export function toAcceptedRecord(job: Job, source: string): AcceptedRecord {
   if (!job.audit) throw new Error(`job ${job.job_id} has no audit ids`);
