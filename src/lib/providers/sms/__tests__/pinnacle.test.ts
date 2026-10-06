@@ -25,9 +25,23 @@ import {
   parseOtpTemplateRow,
   pinnacleSmsProvider,
   pollPinnacleBalance,
-  sendSmsWithPinnacle,
+  sendPinnacleText,
 } from '../pinnacle';
-import { renderBody } from '../render';
+import { renderTemplate } from '../../../templates/render';
+import type { TemplateRow } from '../../../db/schema';
+
+/** Renders an SMS body the way a v1 send does at accept; `url` tokens are url variables. */
+function nsText(body: string, vars: Record<string, string>): string {
+  const names = [...new Set([...body.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]))];
+  const t = {
+    channel: 'sms',
+    bodyText: body,
+    variables: names.map((name) => ({ name, required: true, type: name === 'url' ? 'url' : 'string', sensitive: false, raw: false })),
+  } as unknown as TemplateRow;
+  const rendered = renderTemplate(t, 'ns', vars);
+  if (!('text' in rendered) || rendered.text === null) throw new Error('not an sms render');
+  return rendered.text;
+}
 
 const ENV = {
   PINNACLE_API_KEY: 'key-123',
@@ -52,22 +66,22 @@ function bodyOf(fetchMock: ReturnType<typeof vi.fn>) {
   return JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
 }
 
-const DEFAULT_BODY = '{{message}} is your OTP. - Team Blue Dots';
+/** NS renders at accept (Send API v1); the adapter gets final text. */
+const DEFAULT_TEXT = '123456 is your OTP. - Team Blue Dots';
 
 interface SendOverrides {
   to?: string;
   templateId?: string;
-  variables?: Record<string, string>;
-  body?: string | null; // null = omit the body entirely
+  text?: string;
   env?: NodeJS.ProcessEnv;
 }
 
 function send(over: SendOverrides = {}) {
-  return sendSmsWithPinnacle(
+  return sendPinnacleText(
     over.to ?? '+919000000001',
     over.templateId ?? 'DLT-TEMPLATE-1',
-    over.variables ?? { message: '123456' },
-    over.body === null ? undefined : (over.body ?? DEFAULT_BODY),
+    over.text ?? DEFAULT_TEXT,
+    {},
     'job-1',
     over.env ?? ENV
   );
@@ -78,7 +92,7 @@ describe('pinnacle SMS provider', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   describe('request shape', () => {
-    it('sends rendered text, not variables — pinnacle renders nothing', async () => {
+    it('sends the rendered text verbatim — pinnacle renders nothing', async () => {
       const fetchMock = mockFetch(OK);
       const res = await send();
 
@@ -117,7 +131,7 @@ describe('pinnacle SMS provider', () => {
 
     it('marks Devanagari copy as UNI so it is not garbled on the handset', async () => {
       const fetchMock = mockFetch(OK);
-      await send({ body: 'आपका OTP {{message}} है' });
+      await send({ text: 'आपका OTP 123456 है' });
       expect(bodyOf(fetchMock).messagetype).toBe('UNI');
     });
 
@@ -164,40 +178,9 @@ describe('pinnacle SMS provider', () => {
   });
 
   describe('body handling', () => {
-    it('fails permanently with no body — no retry count produces one', async () => {
-      mockFetch(OK);
-      const res = await send({ body: null });
-      expect(res.ok).toBe(false);
-      expect(res.retryable).toBe(false);
-      expect(res.error).toMatch(/no body configured/);
-    });
-
-    it('refuses to send a body with an unresolved variable', async () => {
-      const fetchMock = mockFetch(OK);
-      const res = await sendSmsWithPinnacle(
-        '919000000001',
-        'T1',
-        {},
-        'Hi {{name}}',
-        'job-2',
-        ENV
-      );
-      expect(res.ok).toBe(false);
-      expect(res.retryable).toBe(false);
-      expect(res.error).toMatch(/missing template variables: name/);
-      expect(fetchMock).not.toHaveBeenCalled();
-    });
-
     it('rejects a rendered body past the vendor length ceiling', async () => {
       const fetchMock = mockFetch(OK);
-      const res = await sendSmsWithPinnacle(
-        '919000000001',
-        'T1',
-        { message: 'x'.repeat(2100) },
-        '{{message}}',
-        'job-3',
-        ENV
-      );
+      const res = await send({ templateId: 'T1', text: 'x'.repeat(2100) });
       expect(res.ok).toBe(false);
       expect(res.retryable).toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
@@ -528,23 +511,23 @@ describe('sign-in / sign-up OTP templates', () => {
     expect(linkNotAllowed(hosts, { message: '1' })).toBeUndefined();
   });
 
-  it('renders the exact approved text for both templates', () => {
+  it('renders the approved text for both templates, with the link as given', () => {
     const vars = { message: '482913', url: 'https://signals-purpledots.depwd.gov.in' };
-    expect(renderBody(SIGNIN, vars)).toBe(
+    expect(nsText(SIGNIN, vars)).toBe(
       '482913 is the OTP to verify your phone number on Purple Dots https://signals-purpledots.depwd.gov.in. Please do not share this with anyone. This is valid for 5 mins. - Team ALIMCO'
     );
-    expect(renderBody(SIGNUP, vars)).toBe(
+    expect(nsText(SIGNUP, vars)).toBe(
       '482913 is the OTP to verify your phone number on Purple Dots https://signals-purpledots.depwd.gov.in. Do not share with anyone. Valid for 5 mins. Read the Terms of Use and Privacy Policy on the app carefully. - Team ALIMCO'
     );
   });
 
   it('sends the sign-up text with its DLT id', async () => {
     const fetchMock = mockFetch(OK);
-    const res = await sendSmsWithPinnacle(
+    const res = await sendPinnacleText(
       '+919000000001',
       '1507000000000002',
-      { message: '482913', url: 'https://aggregators-purpledots.depwd.gov.in' },
-      SIGNUP,
+      nsText(SIGNUP, { message: '482913', url: 'https://aggregators-purpledots.depwd.gov.in' }),
+      {},
       'job-1',
       ENV
     );
@@ -556,11 +539,8 @@ describe('sign-in / sign-up OTP templates', () => {
     );
   });
 
-  it('rejects a send with the link missing, without calling Pinnacle', async () => {
-    const fetchMock = mockFetch(OK);
-    const res = await sendSmsWithPinnacle('+919000000001', '1507000000000002', { message: '482913' }, SIGNUP, 'job-1', ENV);
-    expect(res).toMatchObject({ ok: false, retryable: false });
-    expect(fetchMock).not.toHaveBeenCalled();
+  it('refuses to render the text with the link missing, so nothing reaches Pinnacle', () => {
+    expect(() => nsText(SIGNUP, { message: '482913' })).toThrow(/missing variable: url/);
   });
 
   it('times out a vendor call that does not answer, as a retryable failure', async () => {
@@ -571,7 +551,7 @@ describe('sign-in / sign-up OTP templates', () => {
       )
     );
     const env = { ...ENV, PINNACLE_TIMEOUT_MS: '20' } as unknown as NodeJS.ProcessEnv;
-    const res = await sendSmsWithPinnacle('+919000000001', '1507000000000001', { message: '1' }, 'code {{message}}', 'j', env);
+    const res = await sendPinnacleText('+919000000001', '1507000000000001', 'code 1', {}, 'j', env);
     expect(res).toEqual({ ok: false, error: 'provider timeout', retryable: true });
   });
 
@@ -579,7 +559,7 @@ describe('sign-in / sign-up OTP templates', () => {
     for (const timeout of ['-1', 'abc']) {
       const fetchMock = mockFetch(OK);
       const env = { ...ENV, PINNACLE_TIMEOUT_MS: timeout } as unknown as NodeJS.ProcessEnv;
-      const res = await sendSmsWithPinnacle('+919000000001', '1507000000000001', { message: '1' }, 'code {{message}}', 'j', env);
+      const res = await sendPinnacleText('+919000000001', '1507000000000001', 'code 1', {}, 'j', env);
       expect(res.ok).toBe(true);
       expect(fetchMock).toHaveBeenCalledOnce();
     }
@@ -637,7 +617,7 @@ describe('event templates in PINNACLE_TEMPLATES_FILE', () => {
 
   it('renders a listed template with no variables as its exact text', () => {
     const { bodies } = loadOtpTemplates(list(retired));
-    expect(renderBody(bodies.profile_retired_sms, {})).toBe(RETIRED);
+    expect(nsText(bodies.profile_retired_sms, {})).toBe(RETIRED);
   });
 
   it('checks the link host of a listed template', () => {

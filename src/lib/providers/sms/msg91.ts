@@ -1,9 +1,8 @@
-import { z } from 'zod';
 import { ProviderDefinition, ProviderSendResult } from '../../../types/provider';
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
 import { isTimeoutError, providerTimeoutMs } from '../http';
-import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } from './template_config';
+import { parseTemplateConfig, TemplateConfigFor } from './template_config';
 
 type TemplateConfig = TemplateConfigFor<'msg91'>;
 
@@ -45,36 +44,17 @@ export function loadOtpTemplateConfigs(env: NodeJS.ProcessEnv = process.env): Re
 
 const OTP_TEMPLATES = loadOtpTemplateConfigs();
 
-/** Exactly the template's variables: a fixed `value`, else the caller's `from` (or same-named) variable. Optional ones may be absent. */
-function templateVariables(row: TemplateConfig, variables: Record<string, string>) {
-  const vars: Record<string, string> = {};
-  const missing: string[] = [];
-  for (const spec of row.variables) {
-    const value = spec.value ?? variables[spec.from ?? spec.name];
-    if (value) vars[spec.name] = value;
-    else if (spec.required !== false) missing.push(spec.name);
-  }
-  return { vars, missing };
-}
-
 export async function sendSmsWithMsg91(
   to: string,
   template_id: string,
-  variables: Record<string, string>,
-  asDeclared = false
+  variables: Record<string, string>
 ): Promise<ProviderSendResult> {
   const phone = to.startsWith('+') ? to.slice(1) : to;
 
   // MSG91 Flow renders the DLT-approved template from named variables carried
-  // per recipient (`{ mobiles, name, link, ... }`). On the legacy path the
-  // single-variable OTP template uses `##var##` and its callers send
-  // `{ message }`, so that lone key maps to `var`. Declared variables (a
-  // configured row, or a registry template) are sent under their own names.
-  const keys = Object.keys(variables);
-  const recipientVars =
-    !asDeclared && keys.length === 1 && keys[0] === 'message'
-      ? { var: variables.message }
-      : variables;
+  // per recipient (`{ mobiles, name, link, ... }`), sent under their declared
+  // names. The bare-id OTP flow's `##var##` is a template variable named `var`.
+  const recipientVars = variables;
 
   let resp: Response;
   try {
@@ -139,37 +119,12 @@ export const smsProvider: ProviderDefinition = {
   vendor: 'msg91',
   renders: 'provider',
 
-  // Only OTP templates are named here; other DLT flow ids are sent raw (allowRawTemplateId).
-  templates: {
-    login_otp: process.env.SMS_LOGIN_OTP_TEMPLATE_ID ?? '6896c26d6eb66c66340e1242',
-    ...Object.fromEntries(Object.entries(OTP_TEMPLATES).map(([key, row]) => [key, row.provider_template_id])),
-  },
-  allowRawTemplateId: true,
   configuredTemplates: Object.values(OTP_TEMPLATES),
-
-  // Named variables (the DLT template's placeholders), sent as strings.
-  schema: z.record(z.string(), z.string()),
-
-  async send({ to, template_id, template_key, variables }) {
-    // A configured OTP template sends exactly its declared variables. Event templates, and login_otp
-    // while MSG91_TEMPLATE_LOGIN_OTP is unset, keep the caller's variables (a lone message is ##var##).
-    const row =
-      template_key && Object.prototype.hasOwnProperty.call(OTP_TEMPLATES, template_key) ? OTP_TEMPLATES[template_key] : undefined;
-    if (!row) return await sendSmsWithMsg91(to, template_id, variables);
-    const { vars, missing } = templateVariables(row, variables);
-    if (missing.length) {
-      // MSG91 still sends a template with an empty slot, so refuse rather than deliver an SMS without the OTP.
-      return { ok: false, error: `msg91: ${template_key} is missing ${missing.join(', ')}`, retryable: false };
-    }
-    const notAllowed = linkNotAllowed(urlHostsOf(row), vars);
-    if (notAllowed) return { ok: false, error: `msg91: ${template_key}: ${notAllowed}`, retryable: false };
-    return await sendSmsWithMsg91(to, template_id, vars, true);
-  },
 
   async sendRendered({ to, rendered, providerTemplateId }) {
     if (rendered.mode !== 'provider' || !providerTemplateId) {
       return { ok: false, retryable: false, error: 'rendered mode not supported by msg91' };
     }
-    return sendSmsWithMsg91(to, providerTemplateId, rendered.variables, true);
+    return sendSmsWithMsg91(to, providerTemplateId, rendered.variables);
   },
 };

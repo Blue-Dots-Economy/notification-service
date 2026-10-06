@@ -10,6 +10,8 @@ vi.mock('../../../metrics', () => ({
 
 import { loadOtpTemplateConfigs, sendSmsWithMsg91, smsProvider } from '../msg91';
 import { parseTemplateConfig } from '../template_config';
+import { renderTemplate } from '../../../templates/render';
+import type { TemplateRow } from '../../../db/schema';
 
 function mockFetchOk() {
   const fetchMock = vi
@@ -29,9 +31,9 @@ describe('msg91 SMS provider', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('maps the legacy lone {message} to the single ##var## slot (OTP compat)', async () => {
+  it('sends variables under their declared names; the OTP flow slot is a variable named var', async () => {
     const fetchMock = mockFetchOk();
-    const res = await sendSmsWithMsg91('+919000000001', 'flow-otp', { message: '123456' });
+    const res = await sendSmsWithMsg91('+919000000001', 'flow-otp', { var: '123456' });
     expect(res.ok).toBe(true);
     const body = bodyOf(fetchMock);
     expect(body.template_id).toBe('flow-otp');
@@ -106,10 +108,27 @@ describe('msg91 SMS provider', () => {
     expect(res.retryable).toBe(true);
   });
 
-  it('allows raw template ids and accepts named-variable payloads', () => {
-    expect(smsProvider.allowRawTemplateId).toBe(true);
-    expect(smsProvider.schema.safeParse({ name: 'Asha', link: 'https://x' }).success).toBe(true);
-    expect(smsProvider.schema.safeParse({ message: '123' }).success).toBe(true);
+  // Keycloak and guardian OTP send one `message` variable; the DLT flow has a
+  // single ##var## slot. sendRendered must keep that mapping.
+  it('sendRendered sends a lone message as declared and spreads named variables', async () => {
+    const fetchMock = mockFetchOk();
+    const rendered = (variables: Record<string, string>) =>
+      ({ mode: 'provider', channel: 'sms', providerTemplateId: 'flow-otp', variables }) as const;
+    expect((await smsProvider.sendRendered({ to: '+919000000005', providerTemplateId: 'flow-otp', rendered: rendered({ message: '123456' }) })).ok).toBe(true);
+    await smsProvider.sendRendered({ to: '+919000000005', providerTemplateId: 'flow-2', rendered: rendered({ name: 'Asha', link: 'https://x' }) });
+    expect(bodyOf(fetchMock)).toMatchObject({ template_id: 'flow-otp', recipients: [{ mobiles: '919000000005', message: '123456' }] });
+    const second = JSON.parse((fetchMock.mock.calls[1]![1] as { body: string }).body);
+    expect(second).toMatchObject({ template_id: 'flow-2', recipients: [{ mobiles: '919000000005', name: 'Asha', link: 'https://x' }] });
+  });
+
+  it('sendRendered refuses content without a provider template id', async () => {
+    const fetchMock = mockFetchOk();
+    const res = await smsProvider.sendRendered({
+      to: '+919000000005', providerTemplateId: null,
+      rendered: { mode: 'provider', channel: 'sms', providerTemplateId: 'x', variables: {} } as never,
+    });
+    expect(res).toMatchObject({ ok: false, retryable: false });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('declares its vendor and render mode', () => {
@@ -191,118 +210,79 @@ describe('msg91 OTP template configs', () => {
   });
 });
 
-describe('msg91 send with OTP template configs', () => {
-  async function send(env: Record<string, string>, template_key: string, variables: Record<string, string>) {
-    vi.resetModules();
-    Object.assign(process.env, env);
+// The v1 path for a configured row: the boot seed turns it into a template, NS
+// renders the caller's variables through its contract, and sendRendered posts them.
+describe('msg91 sendRendered with a configured OTP template row', () => {
+  async function send(raw: string, key: string, variables: Record<string, string>) {
+    const row = parseTemplateConfig(raw, key, 'msg91');
+    if ('error' in row) throw new Error(String(row.error));
+    const t = {
+      channel: 'sms',
+      providerTemplateId: row.provider_template_id,
+      bodyText: row.body_text ?? null,
+      variables: row.variables.map((v) => ({
+        name: v.name,
+        required: v.required ?? true,
+        type: v.type ?? 'string',
+        sensitive: false,
+        raw: false,
+        ...(v.urlHosts ? { urlHosts: v.urlHosts } : {}),
+        ...(typeof v.from === 'string' ? { from: v.from } : {}),
+        ...(typeof v.value === 'string' ? { value: v.value } : {}),
+      })),
+    } as unknown as TemplateRow;
+    const fetchMock = mockFetchOk();
     try {
-      const { smsProvider: provider } = await import('../msg91');
-      const fetchMock = mockFetchOk();
-      const res = await provider.send({ to: '919000000006', template_id: 'flow', template_key, variables });
-      return { res, recipient: fetchMock.mock.calls.length ? bodyOf(fetchMock).recipients[0] : undefined };
+      const rendered = renderTemplate(t, 'provider', variables);
+      const res = await smsProvider.sendRendered({ to: '919000000006', rendered, providerTemplateId: row.provider_template_id });
+      return { res, recipient: bodyOf(fetchMock).recipients[0] };
     } finally {
-      for (const key of Object.keys(env)) delete process.env[key];
       vi.unstubAllGlobals();
     }
   }
 
   const keycloak = { message: '123456', url: 'https://jobs.example.in' };
 
-  it.each([
-    ['MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP', 'signals_signin_otp'],
-    ['MSG91_TEMPLATE_AGGREGATOR_SIGNUP_OTP', 'aggregator_signup_otp'],
-  ])('%s sends the row variables: renamed OTP and fixed url', async (setting, key) => {
-    const { recipient } = await send({ [setting]: otpRow(key) }, key, keycloak);
+  it.each(['signals_signin_otp', 'aggregator_signup_otp'])('%s sends the row variables: renamed OTP and fixed url', async (key) => {
+    const { recipient } = await send(otpRow(key), key, { message: '123456' });
     expect(recipient).toEqual({ mobiles: '919000000006', num: '123456', urg: 'https://example.in' });
   });
 
-  it('refuses to send when a declared variable has no value', async () => {
-    const env = { MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP: otpRow('signals_signin_otp') };
-    const { res, recipient } = await send(env, 'signals_signin_otp', { url: 'https://x' });
-    expect(res).toMatchObject({ ok: false, retryable: false });
-    expect(res.error).toContain('num');
-    expect(recipient).toBeUndefined();
+  it('refuses to render when a declared variable has no value', async () => {
+    await expect(send(otpRow('signals_signin_otp'), 'signals_signin_otp', {})).rejects.toThrow(/missing variable: num/);
   });
 
   it('enforces urlHosts on a caller-supplied link', async () => {
-    const env = {
-      MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP: otpRow('signals_signin_otp', {
-        variables: [
-          { name: 'num', from: 'message' },
-          { name: 'urg', from: 'url', type: 'url', urlHosts: ['Jobs.Example.in'] },
-        ],
-      }),
-    };
-    const ok = await send(env, 'signals_signin_otp', keycloak);
+    const raw = otpRow('signals_signin_otp', {
+      variables: [
+        { name: 'num', from: 'message' },
+        { name: 'urg', from: 'url', type: 'url', urlHosts: ['Jobs.Example.in'] },
+      ],
+    });
+    const ok = await send(raw, 'signals_signin_otp', keycloak);
     expect(ok.recipient).toEqual({ mobiles: '919000000006', num: '123456', urg: 'https://jobs.example.in' });
-
-    const bad = await send(env, 'signals_signin_otp', { message: '1', url: 'https://evil.example' });
-    expect(bad.res).toMatchObject({ ok: false, retryable: false });
-    expect(bad.res.error).toContain('not in urlHosts');
-    expect(bad.recipient).toBeUndefined();
+    await expect(send(raw, 'signals_signin_otp', { message: '1', url: 'https://evil.example' })).rejects.toThrow(/urg/);
   });
 
   it('sends without an optional (required: false) variable the caller left out', async () => {
-    const env = {
-      MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP: otpRow('signals_signin_otp', {
-        variables: [
-          { name: 'num', from: 'message' },
-          { name: 'urg', from: 'url', required: false },
-        ],
-      }),
-    };
-    const { recipient } = await send(env, 'signals_signin_otp', { message: '123456' });
+    const raw = otpRow('signals_signin_otp', {
+      variables: [
+        { name: 'num', from: 'message' },
+        { name: 'urg', from: 'url', required: false },
+      ],
+    });
+    const { recipient } = await send(raw, 'signals_signin_otp', { message: '123456' });
     expect(recipient).toEqual({ mobiles: '919000000006', num: '123456' });
   });
 
-  it('sends a lone declared `message` as message, not the legacy ##var##', async () => {
-    const env = {
-      MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP: otpRow('signals_signin_otp', {
-        body_text: '{{message}} is your OTP',
-        variables: [{ name: 'message' }],
-      }),
-    };
-    const { recipient } = await send(env, 'signals_signin_otp', { message: '123456' });
+  it('sends a lone declared `message` under its own name', async () => {
+    const raw = otpRow('signals_signin_otp', { body_text: '{{message}} is your OTP', variables: [{ name: 'message' }] });
+    const { recipient } = await send(raw, 'signals_signin_otp', { message: '123456' });
     expect(recipient).toEqual({ mobiles: '919000000006', message: '123456' });
   });
 
-  it('MSG91_TEMPLATE_LOGIN_OTP sends the guardian {message} through the row, replacing the default id', async () => {
-    const env = { MSG91_TEMPLATE_LOGIN_OTP: otpRow('login_otp') };
-    const { recipient } = await send(env, 'login_otp', { message: '123456' });
-    expect(recipient).toEqual({ mobiles: '919000000006', num: '123456', urg: 'https://example.in' });
-
-    vi.resetModules();
-    process.env.MSG91_TEMPLATE_LOGIN_OTP = otpRow('login_otp');
-    try {
-      const { smsProvider: provider } = await import('../msg91');
-      expect(provider.templates.login_otp).toBe('flow-login_otp');
-    } finally {
-      delete process.env.MSG91_TEMPLATE_LOGIN_OTP;
-    }
-  });
-
-  it('sends OTP keys unchanged when no row is set (every other instance)', async () => {
-    const { recipient } = await send({}, 'signals_signin_otp', keycloak);
-    expect(recipient).toEqual({ mobiles: '919000000006', ...keycloak });
-  });
-
-  it('leaves login_otp on ##var## and ignores built-in names', async () => {
-    const env = { MSG91_TEMPLATE_SIGNALS_SIGNIN_OTP: otpRow('signals_signin_otp') };
-    expect((await send(env, 'login_otp', { message: '123456' })).recipient).toEqual({
-      mobiles: '919000000006',
-      var: '123456',
-    });
-    expect((await send(env, 'constructor', keycloak)).recipient).toEqual({ mobiles: '919000000006', ...keycloak });
-  });
-
-  it('names the row template ids for the worker', async () => {
-    vi.resetModules();
-    process.env.MSG91_TEMPLATE_AGGREGATOR_SIGNIN_OTP = otpRow('aggregator_signin_otp');
-    try {
-      const { smsProvider: provider } = await import('../msg91');
-      expect(provider.templates.aggregator_signin_otp).toBe('flow-aggregator_signin_otp');
-    } finally {
-      delete process.env.MSG91_TEMPLATE_AGGREGATOR_SIGNIN_OTP;
-    }
+  it('MSG91_TEMPLATE_LOGIN_OTP is a configured template for the seed', () => {
+    const configs = loadOtpTemplateConfigs({ MSG91_TEMPLATE_LOGIN_OTP: otpRow('login_otp') } as NodeJS.ProcessEnv);
+    expect(configs.login_otp.provider_template_id).toBe('flow-login_otp');
   });
 });

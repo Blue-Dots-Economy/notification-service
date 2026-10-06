@@ -20,10 +20,9 @@ interface Email_request {
   replyTo?: string;
   to: string;
   subject: string;
-  /** Legacy /notify always sends `html`; v1 (sendRendered) sends `html` and/or `text`. */
+  /** sendRendered sends `html` and/or `text`; an html-only template has no `text`. */
   html?: string;
   text?: string;
-  activationUrl?: string;
   cc?: string;
   attachments?: Email_attachment[];
 }
@@ -167,13 +166,12 @@ export async function sendMail({
   subject,
   html,
   text,
-  activationUrl,
   cc,
   attachments,
 }: Email_request): Promise<{ ok: boolean }> {
   if (MAIL_LOG === 'true') {
-    // Never log the activation link or OTP itself, only whether there is one.
-    console.log('📧 Sending mail to:', maskEmail(to), `(activation link: ${activationUrl ? 'present' : 'none'})`);
+    // Never log the rendered body, which can hold an OTP or a sign-in link.
+    console.log('📧 Sending mail to:', maskEmail(to));
     // Names and sizes only, never the base64 content.
     if (attachments?.length) {
       console.log(
@@ -197,8 +195,8 @@ export async function sendMail({
       // js/incomplete-multi-character-sanitization). Only `<` is stripped, not
       // `>`, which appears in ordinary copy ("Score > 90"); see the mailer test.
       //
-      // Without `text` (legacy /notify) the text is derived from `html`.
-      // sendRendered checks that a v1 email has a body before it gets here.
+      // Without `text` (an html-only template) the text is derived from `html`.
+      // sendRendered checks that an email has a body before it gets here.
       ...(text === undefined
         ? { text: (html as string).replace(/<[^>]+>/g, '').replace(/</g, ''), html }
         : { text, ...(html ? { html } : {}) }),

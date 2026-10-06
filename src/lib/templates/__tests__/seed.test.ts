@@ -10,11 +10,11 @@ const repo = vi.hoisted(() => ({
 }));
 vi.mock('../../db/client', () => ({ getPool: () => ({ connect: async () => client }) }));
 vi.mock('../../network', () => ({ currentNetwork: () => 'n', NetworkNotConfigured: class extends Error {} }));
-const sms = vi.hoisted(() => ({ vendor: 'msg91', renders: 'provider', templates: {}, configuredTemplates: [] as unknown[] }));
+const sms = vi.hoisted(() => ({ name: 'sms', vendor: 'msg91', renders: 'provider', configuredTemplates: [] as unknown[] }));
 vi.mock('../../providers', () => ({ providers: { sms } }));
 vi.mock('../repo', async (importOriginal) => ({ ...(await importOriginal<typeof import('../repo')>()), ...repo }));
 
-const { seedBuiltinTemplates } = await import('../seed');
+const { configuredLoginOtp, seedBuiltinTemplates } = await import('../seed');
 
 const textOf = (q: string | { text: string }) => (typeof q === 'string' ? q : q.text);
 
@@ -178,7 +178,7 @@ describe('seedBuiltinTemplates msg91 bare-id login_otp', () => {
 
   it('keeps message for pinnacle, which renders the body itself', async () => {
     sms.vendor = 'pinnacle';
-    (sms.templates as Record<string, string>).login_otp = 'dlt-1';
+    process.env.PINNACLE_LOGIN_OTP_TEMPLATE_ID = 'dlt-1';
     process.env.SMS_LOGIN_OTP_BODY = 'Your OTP is {{message}}';
     repo.listTemplates.mockResolvedValue([]);
     repo.createTemplateDraft.mockResolvedValue({ id: 'p1' });
@@ -191,7 +191,7 @@ describe('seedBuiltinTemplates msg91 bare-id login_otp', () => {
       );
     } finally {
       sms.vendor = 'msg91';
-      delete (sms.templates as Record<string, string>).login_otp;
+      delete process.env.PINNACLE_LOGIN_OTP_TEMPLATE_ID;
       delete process.env.SMS_LOGIN_OTP_BODY;
     }
   });
@@ -263,5 +263,46 @@ describe('seedBuiltinTemplates configured template rows', () => {
     await seedBuiltinTemplates();
     const keys = repo.createTemplateDraft.mock.calls.map(([input]) => (input as { templateKey: string }).templateKey);
     expect(keys).toEqual(['login_otp']);
+  });
+});
+
+// login_otp seeds from explicit env only; the provider definitions no longer
+// carry a template map or bodies.
+describe('configuredLoginOtp', () => {
+  const env = (e: Record<string, string>) => e as NodeJS.ProcessEnv;
+
+  it('msg91 seeds SMS_LOGIN_OTP_TEMPLATE_ID, trimmed, with no body', () => {
+    expect(configuredLoginOtp('msg91', env({ SMS_LOGIN_OTP_TEMPLATE_ID: ' flow-otp ' }))).toEqual({ id: 'flow-otp', body: null });
+  });
+
+  it('msg91 never seeds the old hardcoded fallback flow id: unset or blank is skipped', () => {
+    expect(configuredLoginOtp('msg91', env({}))).toBeUndefined();
+    expect(configuredLoginOtp('msg91', env({ SMS_LOGIN_OTP_TEMPLATE_ID: '   ' }))).toBeUndefined();
+    expect(configuredLoginOtp('msg91', env({ PINNACLE_LOGIN_OTP_TEMPLATE_ID: '1107' }))).toBeUndefined();
+  });
+
+  it('msg91 carries SMS_LOGIN_OTP_BODY when it is set, as before', () => {
+    expect(configuredLoginOtp('msg91', env({ SMS_LOGIN_OTP_TEMPLATE_ID: 'f', SMS_LOGIN_OTP_BODY: '{{message}} is your OTP' })))
+      .toEqual({ id: 'f', body: '{{message}} is your OTP' });
+  });
+
+  it('pinnacle seeds PINNACLE_LOGIN_OTP_TEMPLATE_ID with SMS_LOGIN_OTP_BODY, byte-exact', () => {
+    expect(configuredLoginOtp('pinnacle', env({ PINNACLE_LOGIN_OTP_TEMPLATE_ID: '1107', SMS_LOGIN_OTP_BODY: '{{message}} is your OTP ' })))
+      .toEqual({ id: '1107', body: '{{message}} is your OTP ' });
+  });
+
+  it('pinnacle without a body still seeds the id (publish leaves it a draft)', () => {
+    expect(configuredLoginOtp('pinnacle', env({ PINNACLE_LOGIN_OTP_TEMPLATE_ID: '1107' }))).toEqual({ id: '1107', body: null });
+    expect(configuredLoginOtp('pinnacle', env({ PINNACLE_LOGIN_OTP_TEMPLATE_ID: '1107', SMS_LOGIN_OTP_BODY: '' }))).toEqual({ id: '1107', body: null });
+  });
+
+  it('pinnacle with an unset or blank id is skipped, and ignores the msg91 variable', () => {
+    expect(configuredLoginOtp('pinnacle', env({ SMS_LOGIN_OTP_BODY: '{{message}}' }))).toBeUndefined();
+    expect(configuredLoginOtp('pinnacle', env({ PINNACLE_LOGIN_OTP_TEMPLATE_ID: ' ' }))).toBeUndefined();
+    expect(configuredLoginOtp('pinnacle', env({ SMS_LOGIN_OTP_TEMPLATE_ID: 'flow-otp' }))).toBeUndefined();
+  });
+
+  it('any other vendor has no login_otp to seed', () => {
+    expect(configuredLoginOtp('twilio', env({ SMS_LOGIN_OTP_TEMPLATE_ID: 'f', PINNACLE_LOGIN_OTP_TEMPLATE_ID: 'p' }))).toBeUndefined();
   });
 });
