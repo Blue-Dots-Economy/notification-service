@@ -1,18 +1,3 @@
-export interface NotifyRequest {
-  channel: string;
-  to: string;
-  template_id: string;
-  priority?: 'realtime' | 'other';
-  variables: any;
-  dedupe_id?: string;
-  /**
-   * Optional body template for providers that do not render (Pinnacle SMS);
-   * ignored by the others. Only used for a raw pass-through `template_id`: a
-   * template the provider names uses its own body (`ProviderDefinition.bodies`).
-   */
-  body?: string;
-}
-
 /** Internal priority. Send API v1 names: urgent → realtime, normal → other, bulk → bulk. */
 export type Priority = 'realtime' | 'other' | 'bulk';
 
@@ -21,8 +6,11 @@ export interface Job {
   channel: string;
   priority: Priority;
   to: string;
+  /** The template key of the current delivery; the audit row's template_id. */
   template_id: string;
+  /** Request variables for the audit payload ({} when redacted). The worker never sends them. */
   variables: any;
+  /** Written only by legacy /notify, which still records it in the audit payload. */
   body?: string;
   attempt?: number; // number of tries so far
   next_attempt_at?: number; // never set; the retry time is the queue:retry score
