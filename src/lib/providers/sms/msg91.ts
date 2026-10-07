@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ProviderDefinition, ProviderSendResult } from '../../../types/provider';
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
+import { isTimeoutError, providerTimeoutMs } from '../http';
 import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } from './template_config';
 
 type TemplateConfig = TemplateConfigFor<'msg91'>;
@@ -90,12 +91,13 @@ export async function sendSmsWithMsg91(
         // able to override the resolved recipient phone (SMS-redirect guard).
         recipients: [{ ...recipientVars, mobiles: phone }],
       }),
+      signal: AbortSignal.timeout(providerTimeoutMs()),
     });
   } catch (err) {
     await metrics.incr('ns_sms_send_total', { provider: 'msg91', result: 'failed' });
     return {
       ok: false,
-      error: err instanceof Error ? err.message : 'msg91 request failed',
+      error: isTimeoutError(err) ? 'provider timeout' : err instanceof Error ? err.message : 'msg91 request failed',
       retryable: true,
     };
   }
@@ -139,6 +141,8 @@ export async function sendSmsWithMsg91(
 
 export const smsProvider: ProviderDefinition = {
   name: 'sms',
+  vendor: 'msg91',
+  renders: 'provider',
 
   // Only the OTP templates are named here; per-event DLT flow ids are
   // sent raw by signalstack (allowRawTemplateId), so they need no entry. The
@@ -169,5 +173,12 @@ export const smsProvider: ProviderDefinition = {
     const notAllowed = linkNotAllowed(urlHostsOf(row), vars);
     if (notAllowed) return { ok: false, error: `msg91: ${template_key}: ${notAllowed}`, retryable: false };
     return await sendSmsWithMsg91(to, template_id, vars, true);
+  },
+
+  async sendRendered({ to, rendered, providerTemplateId }) {
+    if (rendered.mode !== 'provider' || !providerTemplateId) {
+      return { ok: false, retryable: false, error: 'rendered mode not supported by msg91' };
+    }
+    return sendSmsWithMsg91(to, providerTemplateId, rendered.variables);
   },
 };

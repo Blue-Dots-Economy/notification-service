@@ -23,6 +23,7 @@ import {
   linkNotAllowed,
   loadOtpTemplates,
   parseOtpTemplateRow,
+  pinnacleSmsProvider,
   pollPinnacleBalance,
   sendSmsWithPinnacle,
 } from '../pinnacle';
@@ -378,6 +379,11 @@ describe('pinnacle SMS provider', () => {
 
       expect(setGauge).not.toHaveBeenCalled();
     });
+  });
+
+  it('declares its vendor and render mode', () => {
+    expect(pinnacleSmsProvider.vendor).toBe('pinnacle');
+    expect(pinnacleSmsProvider.renders).toBe('ns');
   });
 });
 
