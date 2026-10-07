@@ -834,7 +834,7 @@ was fixed (#46).
 
 ## Testing Notes
 
-vitest 4, 842 unit tests across 58 files, plus 163 integration tests across 18 files. The unit suite runs in about a second because Redis
+vitest 4, 845 unit tests across 58 files, plus 163 integration tests across 18 files. The unit suite runs in about a second because Redis
 is a **fake** and Postgres is mocked, not containers.
 
 **Provider tests must mock `src/lib/metrics.ts`.** It imports `./redis`, which opens a real
