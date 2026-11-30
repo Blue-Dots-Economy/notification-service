@@ -571,7 +571,7 @@ describe('sign-in / sign-up OTP templates', () => {
     );
     const env = { ...ENV, PINNACLE_TIMEOUT_MS: '20' } as unknown as NodeJS.ProcessEnv;
     const res = await sendSmsWithPinnacle('+919000000001', '1507000000000001', { message: '1' }, 'code {{message}}', 'j', env);
-    expect(res).toEqual({ ok: false, error: 'pinnacle request timed out', retryable: true });
+    expect(res).toEqual({ ok: false, error: 'provider timeout', retryable: true });
   });
 
   it('uses the default timeout when the configured one is not a positive number', async () => {

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { ProviderDefinition, ProviderSendResult } from '../../../types/provider';
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
-import { providerTimeoutMs } from '../http';
+import { isTimeoutError, providerTimeoutMs } from '../http';
 import { MAX_LENGTH, messageType, renderBody, UnresolvedTemplateVariables } from './render';
 import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } from './template_config';
 
@@ -220,7 +220,7 @@ export async function sendSmsWithPinnacle(
     };
   }
 
-  return sendPinnacleText(to, template_id, text, {}, job_id, env);
+  return sendPinnacleText(to, template_id, text, {}, _job_id, env);
 }
 
 export interface PinnacleDltOverrides {
@@ -236,7 +236,7 @@ export async function sendPinnacleText(
   dltTemplateId: string,
   text: string,
   overrides: PinnacleDltOverrides,
-  job_id: string | undefined,
+  _job_id: string | undefined,
   env = process.env
 ): Promise<ProviderSendResult> {
   const config = loadPinnacleConfig(env);
@@ -389,7 +389,7 @@ async function failPoll(reason: string, detail: string): Promise<null> {
 
 function requestErrorMessage(err: unknown): string {
   if (!(err instanceof Error)) return 'pinnacle request failed';
-  return err.name === 'TimeoutError' ? 'pinnacle request timed out' : err.message;
+  return isTimeoutError(err) ? 'provider timeout' : err.message;
 }
 
 const otpTemplates = loadOtpTemplates();
