@@ -228,3 +228,19 @@ describe('content_ref variables', () => {
   it.each(['tnc.in_force.url', 'tnc.on_offer.text', 'a.b', 'a1.b_2.c', 'a.b.c.d.e.f.g.h'])('key grammar accepts %s', (k) => expect(CONTENT_KEY.test(k)).toBe(true));
   it.each(['tnc', '.tnc.url', 'tnc.url.', 'Tnc.url', 'tnc.1url', 'a.b.c.d.e.f.g.h.i'])('key grammar rejects %s', (k) => expect(CONTENT_KEY.test(k)).toBe(false));
 });
+
+describe('VariableContractSchema — from and value', () => {
+  it('accepts a renamed and a fixed variable', () => {
+    expect(VariableContractSchema.safeParse([{ name: 'num', from: 'message' }, { name: 'urg', value: 'x' }]).success).toBe(true);
+  });
+  it('rejects a fixed value that also comes from the caller or content', () => {
+    expect(VariableContractSchema.safeParse([{ name: 'a', from: 'b', value: 'x' }]).success).toBe(false);
+    expect(VariableContractSchema.safeParse([{ name: 'a', source: 'content_ref', contentKey: 'a.b', value: 'x' }]).success).toBe(false);
+  });
+  it('rejects two variables the caller would send under one name', () => {
+    expect(VariableContractSchema.safeParse([{ name: 'message' }, { name: 'num', from: 'message' }]).success).toBe(false);
+  });
+  it('leaves fixed values out of the caller variables', () => {
+    expect(callerVariables([v({ name: 'num', from: 'message' }), v({ name: 'urg', value: 'x' })]).map((s) => s.name)).toEqual(['num']);
+  });
+});

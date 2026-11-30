@@ -116,3 +116,21 @@ describe('renderTemplate — sms', () => {
     }
   });
 });
+
+describe('renderTemplate — from and value', () => {
+  const t = row({
+    channel: 'sms', provider: 'msg91', providerTemplateId: 'flow',
+    variables: [v({ name: 'num', from: 'message', sensitive: true }), v({ name: 'urg', type: 'url', value: 'https://app.example.org' })],
+  });
+
+  it('sends the caller value under the template name and adds the fixed value', () => {
+    expect(renderTemplate(t, 'provider', { message: '482913' })).toEqual({
+      mode: 'provider', channel: 'sms', providerTemplateId: 'flow',
+      variables: { num: '482913', urg: 'https://app.example.org/' },
+    });
+  });
+
+  it('refuses the template name from the caller', () => {
+    expect(() => renderTemplate(t, 'provider', { num: '482913' })).toThrow(TemplateError);
+  });
+});

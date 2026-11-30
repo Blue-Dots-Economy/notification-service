@@ -78,7 +78,9 @@ export function loadOtpTemplates(env = process.env): {
   templates: Record<string, string>;
   bodies: Record<string, string>;
   urlHosts: UrlHosts;
+  rows: OtpTemplateRow[];
 } {
+  const rows: OtpTemplateRow[] = [];
   const templates: Record<string, string> = {};
   const bodies: Record<string, string> = {};
   const urlHosts: UrlHosts = {};
@@ -101,12 +103,13 @@ export function loadOtpTemplates(env = process.env): {
       refuse(setting, `duplicate template_key '${key}'`);
       continue;
     }
+    rows.push(row);
     templates[key] = row.provider_template_id;
     bodies[key] = row.body_text;
     const hosts = urlHostsOf(row);
     if (Object.keys(hosts).length) urlHosts[key] = hosts;
   }
-  return { templates, bodies, urlHosts };
+  return { templates, bodies, urlHosts, rows };
 }
 
 export { linkNotAllowed };
@@ -412,6 +415,7 @@ export const pinnacleSmsProvider: ProviderDefinition = {
     login_otp: process.env.SMS_LOGIN_OTP_BODY ?? '',
     ...otpTemplates.bodies,
   },
+  configuredTemplates: otpTemplates.rows,
   allowRawTemplateId: true,
 
   schema: z.record(z.string(), z.string()),

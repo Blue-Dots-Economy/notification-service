@@ -123,3 +123,14 @@ describe('validateForPublish — content_ref variables', () => {
     expect(codeOf(() => validateForPublish(row({ bodyText: 'Hi {{name}}', variables: [v({ name: 'name' })] }), pinnacle))).toBeUndefined();
   });
 });
+
+describe('validateForPublish — from and value', () => {
+  const mapped = [v({ name: 'num', from: 'message' }), v({ name: 'urg', type: 'url', value: 'https://app.example.org' })];
+  it('accepts them on a provider-rendered template', () => {
+    expect(codeOf(() => validateForPublish(row({ provider: 'msg91', variables: mapped }), msg91))).toBeUndefined();
+  });
+  it('rejects them where NS renders', () => {
+    const body = row({ bodyText: '{{num}} {{urg}}', variables: mapped });
+    expect(codeOf(() => validateForPublish(body, pinnacle))).toBe('invalid_contract');
+  });
+});

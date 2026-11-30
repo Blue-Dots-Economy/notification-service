@@ -436,7 +436,7 @@ describe('sign-in / sign-up OTP templates', () => {
   });
 
   it('declares only the templates that are configured, one per app and flow', () => {
-    expect(loadOtpTemplates({} as NodeJS.ProcessEnv)).toEqual({ templates: {}, bodies: {}, urlHosts: {} });
+    expect(loadOtpTemplates({} as NodeJS.ProcessEnv)).toEqual({ templates: {}, bodies: {}, urlHosts: {}, rows: [] });
     const env = {
       PINNACLE_TEMPLATE_SIGNALS_SIGNIN_OTP: row('signals_signin_otp', '1507000000000001', SIGNIN),
       PINNACLE_TEMPLATE_SIGNALS_SIGNUP_OTP: row('signals_signup_otp', '1507000000000002', SIGNUP),
@@ -444,6 +444,7 @@ describe('sign-in / sign-up OTP templates', () => {
       PINNACLE_TEMPLATE_AGGREGATOR_SIGNUP_OTP: row('aggregator_signup_otp', '1507000000000004', SIGNUP),
     } as unknown as NodeJS.ProcessEnv;
     expect(loadOtpTemplates(env)).toEqual({
+      rows: expect.any(Array),
       templates: {
         signals_signin_otp: '1507000000000001',
         signals_signup_otp: '1507000000000002',
@@ -496,7 +497,7 @@ describe('sign-in / sign-up OTP templates', () => {
 
   it('skips an invalid row when another vendor is the SMS provider', () => {
     const env = { PINNACLE_TEMPLATE_SIGNALS_SIGNUP_OTP: '{"template_key":"signals_signup_otp"}' } as unknown as NodeJS.ProcessEnv;
-    expect(loadOtpTemplates(env)).toEqual({ templates: {}, bodies: {}, urlHosts: {} });
+    expect(loadOtpTemplates(env)).toEqual({ templates: {}, bodies: {}, urlHosts: {}, rows: [] });
   });
 
   it('keeps each template its own link hosts when two templates share a DLT id', () => {
@@ -617,6 +618,7 @@ describe('event templates in PINNACLE_TEMPLATES_FILE', () => {
 
   it('declares every listed row under its own template_key', () => {
     expect(loadOtpTemplates(list(created, retired))).toEqual({
+      rows: expect.any(Array),
       templates: { profile_created_sms: '1777179127040131083', profile_retired_sms: '1777179178309864660' },
       bodies: { profile_created_sms: CREATED, profile_retired_sms: RETIRED },
       urlHosts: { profile_created_sms: { url: [SEEKERS] } },

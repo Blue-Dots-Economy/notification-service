@@ -4,7 +4,9 @@ import { getPool } from '../db/client';
 import { providers } from '../providers';
 import { currentNetwork, NetworkNotConfigured } from '../network';
 import { TemplateError } from './errors';
-import { createTemplateDraft, isUntouchedSeedDraft, listTemplates, publishTemplate, reapplySeedDraft } from './repo';
+import type { VariableSpec } from '../db/schema';
+import type { TemplateConfig } from '../providers/sms/template_config';
+import { createTemplateDraft, isUntouchedSeedDraft, listTemplates, publishTemplate, reapplySeedDraft, type TemplateDraftInput } from './repo';
 
 const SEED_LOCK = 'notification-service:seed';
 /** Server-side bound on the seed-lock wait; the client bound sits just above it. */
@@ -25,8 +27,8 @@ function configuredLoginOtpId(sms: { vendor: string; templates: Record<string, s
 }
 
 /**
- * Bring the one template NS already names — `login_otp` on SMS — into the
- * registry, so login OTP resolves through it from the first deploy. Runs every
+ * Bring the SMS templates the deployment configured — `login_otp` and the
+ * vendor's template rows — into the registry, so they resolve from the first deploy. Runs every
  * boot and does nothing once a login_otp row exists for the deployment's
  * current SMS vendor: an admin's edits always win over environment defaults.
  * If rows exist only for another vendor (the deployment switched vendor), the
@@ -89,6 +91,7 @@ export async function seedBuiltinTemplates(): Promise<SeedOutcome> {
 
 async function seedLocked(): Promise<SeedOutcome> {
   const outcome = await seedLoginOtp();
+  await seedConfiguredTemplates();
   const file = process.env.NS_SEED_FILE?.trim();
   if (file) {
     const catalogue = await loadCatalogueFile(file);
@@ -101,44 +104,99 @@ async function seedLocked(): Promise<SeedOutcome> {
   return outcome;
 }
 
+type SeedValues = Pick<TemplateDraftInput, 'locale' | 'providerTemplateId' | 'bodyText' | 'variables' | 'approvalRef'>;
+
+function configuredRowValues(row: TemplateConfig): SeedValues {
+  return {
+    locale: row.locale,
+    providerTemplateId: row.provider_template_id,
+    bodyText: row.body_text ?? null,
+    approvalRef: row.approval_ref ?? null,
+    variables: row.variables.map((v) => ({
+      name: v.name,
+      required: v.required ?? true,
+      type: (v.type ?? 'string') as VariableSpec['type'],
+      sensitive: v.sensitive ?? false,
+      raw: false,
+      ...(v.urlHosts ? { urlHosts: v.urlHosts } : {}),
+      ...(typeof v.from === 'string' ? { from: v.from } : {}),
+      ...(typeof v.value === 'string' ? { value: v.value } : {}),
+    })),
+  };
+}
+
 async function seedLoginOtp(): Promise<SeedOutcome> {
   const sms = providers.sms;
-  const existing = await listTemplates({ channel: 'sms', templateKey: 'login_otp' });
-  const own = sms ? existing.filter((t) => t.provider === sms.vendor) : [];
+  if (!sms) {
+    console.log('login_otp is not configured for the SMS provider; template not seeded');
+    return 'skipped_no_id';
+  }
+  const row = sms.configuredTemplates?.find((r) => r.template_key === 'login_otp');
+  if (row) return seedSmsTemplate(sms.vendor, 'login_otp', configuredRowValues(row));
+  const id = configuredLoginOtpId(sms);
+  return seedSmsTemplate(
+    sms.vendor,
+    'login_otp',
+    id
+      ? {
+          providerTemplateId: id,
+          bodyText: sms.bodies?.login_otp || process.env.SMS_LOGIN_OTP_BODY || null,
+          variables: [{ name: 'message', required: true, type: 'string', sensitive: true, raw: false }],
+        }
+      : undefined,
+  );
+}
+
+/** Every other SMS template row the deployment configured for its vendor, seeded like login_otp. */
+async function seedConfiguredTemplates(): Promise<void> {
+  const sms = providers.sms;
+  const network = currentNetwork();
+  const rows = (sms?.configuredTemplates ?? []).filter((r) => r.template_key !== 'login_otp' && r.network === network);
+  if (!sms || rows.length === 0) return;
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    const outcome = await seedSmsTemplate(sms.vendor, row.template_key, configuredRowValues(row));
+    counts[outcome] = (counts[outcome] ?? 0) + 1;
+  }
+  console.log(`configured sms templates seeded: ${JSON.stringify(counts)}`);
+}
+
+/**
+ * Create and publish one SMS template from deployment config, unless a row for
+ * the current vendor exists; only the seed's own untouched drafts are retried.
+ */
+async function seedSmsTemplate(vendor: string, templateKey: string, values: SeedValues | undefined): Promise<SeedOutcome> {
+  const existing = await listTemplates({ channel: 'sms', templateKey });
+  const own = existing.filter((t) => t.provider === vendor);
   // Only the seed's own untouched drafts are retried (e.g. the id was set
   // before the body); anything an admin made, edited or published wins.
   if (own.length > 0 && !own.every(isUntouchedSeedDraft)) return 'exists';
 
-  const id = sms ? configuredLoginOtpId(sms) : undefined;
-  if (!sms || !id) {
-    console.log('login_otp is not configured for the SMS provider; template not seeded');
+  if (!values) {
+    console.log(`${templateKey} is not configured for the SMS provider; template not seeded`);
     return 'skipped_no_id';
   }
 
-  const values = {
-    providerTemplateId: id,
-    bodyText: sms.bodies?.login_otp || process.env.SMS_LOGIN_OTP_BODY || null,
-    variables: [{ name: 'message', required: true, type: 'string' as const, sensitive: true, raw: false }],
-  };
   let draftId: string;
   if (own.length > 0) {
     const latest = own.reduce((a, b) => (b.version > a.version ? b : a));
+    const { locale: _locale, ...patch } = values;
     try {
-      draftId = (await reapplySeedDraft(latest.id, values)).id;
+      draftId = (await reapplySeedDraft(latest.id, patch)).id;
     } catch (e) {
       // An admin edited it since the listing: theirs wins.
       if (e instanceof TemplateError && e.code === 'invalid_state') return 'exists';
       throw e;
     }
   } else {
-    draftId = (await createTemplateDraft({ channel: 'sms', templateKey: 'login_otp', ...values }, 'system:seed')).id;
+    draftId = (await createTemplateDraft({ channel: 'sms', templateKey, ...values }, 'system:seed')).id;
   }
   try {
     await publishTemplate(draftId, 'system:seed');
     return 'seeded_active';
   } catch (e) {
     if (e instanceof TemplateError) {
-      console.warn(`login_otp seeded as a draft (retried next boot): ${e.code}`);
+      console.warn(`${templateKey} seeded as a draft (retried next boot): ${e.code}`);
       return 'seeded_draft';
     }
     throw e;

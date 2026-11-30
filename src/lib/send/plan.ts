@@ -4,7 +4,7 @@ import type { DeliveryMode } from '../db/partitioned';
 import type { TemplateRow } from '../db/schema';
 import { urgentDefaultDeadlineS } from '../deadline';
 import { CHANNEL_CONTACT, planDelivery } from '../policies/plan';
-import { callerVariables } from '../templates/contract';
+import { callerName, callerVariables } from '../templates/contract';
 import { TemplateError } from '../templates/errors';
 import { renderWithValues, type Rendered } from '../templates/render';
 import { classify, SendError } from './errors';
@@ -87,7 +87,7 @@ export async function planSend(req: V1Request, now = Date.now()): Promise<SendPl
   // planned template picks its own below, so the others are ignored and planning reads no
   // template beyond the candidates it delivers.
   if (req.template_key) {
-    const union = new Set(resolved.flatMap((r) => callerVariables(r.template.variables).map((s) => s.name)));
+    const union = new Set(resolved.flatMap((r) => callerVariables(r.template.variables).map(callerName)));
     const unknown = Object.keys(req.variables).filter((k) => !union.has(k));
     if (unknown.length) throw new SendError('unknown_variable', `unknown variables: ${unknown.join(', ')}`, { variables: unknown });
   }
@@ -95,7 +95,7 @@ export async function planSend(req: V1Request, now = Date.now()): Promise<SendPl
   const deliveries: PlannedDelivery[] = [];
   const variables: Record<string, string> = {};
   for (const r of resolved) {
-    const own = new Set(callerVariables(r.template.variables).map((s) => s.name));
+    const own = new Set(callerVariables(r.template.variables).map(callerName));
     let rendered: Rendered;
     let refs: ContentRef[];
     try {

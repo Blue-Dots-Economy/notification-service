@@ -27,6 +27,10 @@ export interface VariableSpec {
   source?: 'request' | 'content_ref';
   /** content_ref only: the content key, e.g. `tnc.in_force.url`. */
   contentKey?: string;
+  /** Provider-rendered only: the caller's name for this value, when the vendor's placeholder differs. */
+  from?: string;
+  /** Provider-rendered only: a fixed value sent on every message; never caller input. */
+  value?: string;
 }
 
 export interface PolicyChannel {

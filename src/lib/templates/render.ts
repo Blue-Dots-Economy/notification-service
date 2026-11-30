@@ -1,6 +1,6 @@
 import type { TemplateRow, VariableSpec } from '../db/schema';
 import { MAX_LENGTH, messageType } from '../providers/sms/render';
-import { validateVariables } from './contract';
+import { toTemplateInput, validateVariables } from './contract';
 import { TemplateError } from './errors';
 
 export type Rendered =
@@ -54,7 +54,7 @@ export function renderWithValues(
   renders: 'ns' | 'provider',
   input: Record<string, unknown>,
 ): { rendered: Rendered; values: Record<string, string> } {
-  const values = validateVariables(t.variables, input);
+  const values = validateVariables(t.variables, toTemplateInput(t.variables, input));
   return { rendered: renderValidated(t, renders, values), values };
 }
 

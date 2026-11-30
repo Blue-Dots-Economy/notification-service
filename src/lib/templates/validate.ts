@@ -74,6 +74,10 @@ export function validateForPublish(
     withContent({ locale: t.locale, variables: contract }, {});
   }
 
+  if (vendor.renders === 'ns' && contract.some((s) => s.from !== undefined || s.value !== undefined)) {
+    throw new TemplateError('invalid_contract', 'from and value apply only to provider-rendered templates');
+  }
+
   if (t.channel === 'email') {
     if (!t.subject || (!t.bodyHtml && !t.bodyText)) {
       throw new TemplateError('incomplete_template', 'email needs a subject and a body');

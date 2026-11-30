@@ -15,6 +15,8 @@ const VariableSpecSchema = z
     urlHosts: z.array(z.string().min(1).max(253)).min(1).optional(),
     source: z.enum(['request', 'content_ref']).default('request'),
     contentKey: z.string().max(128).optional(),
+    from: z.string().regex(/^\w+$/, 'letters, digits and underscore only').max(64).optional(),
+    value: z.string().min(1).max(2000).optional(),
   })
   .strict()
   .refine((s) => s.type === 'url' || s.urlHosts === undefined, {
@@ -37,6 +39,14 @@ const VariableSpecSchema = z
     message: 'content_ref variables hold shared content and cannot be sensitive',
     path: ['sensitive'],
   })
+  .refine((s) => !(s.value !== undefined && (s.from !== undefined || s.source === 'content_ref')), {
+    message: 'a fixed value cannot also come from the caller or from content',
+    path: ['value'],
+  })
+  .refine((s) => !(s.from !== undefined && s.source === 'content_ref'), {
+    message: 'from applies only to caller variables',
+    path: ['from'],
+  })
   .transform((s) => (s.source === 'content_ref' ? { ...s, required: true } : s));
 
 export const VariableContractSchema = z
@@ -44,7 +54,14 @@ export const VariableContractSchema = z
   .max(50)
   .refine((specs) => new Set(specs.map((s) => s.name)).size === specs.length, {
     message: 'variable names must be unique',
-  }) as unknown as z.ZodType<VariableSpec[]>;
+  })
+  .refine(
+    (specs) => {
+      const names = callerVariables(specs).map(callerName);
+      return new Set(names).size === names.length;
+    },
+    { message: 'caller variable names must be unique' },
+  ) as unknown as z.ZodType<VariableSpec[]>;
 
 const TOKEN = /\{\{(\w+)\}\}/g;
 
@@ -166,7 +183,27 @@ export function isContentVariable(s: VariableSpec): boolean {
   return s.source === 'content_ref';
 }
 
-/** The variables a request may supply: everything except content_ref variables. */
+/** The variables a request may supply: everything except content_ref and fixed-value variables. */
 export function callerVariables(contract: VariableSpec[]): VariableSpec[] {
-  return contract.filter((s) => !isContentVariable(s));
+  return contract.filter((s) => !isContentVariable(s) && s.value === undefined);
+}
+
+/** The name a caller sends a variable under. */
+export function callerName(s: VariableSpec): string {
+  return s.from ?? s.name;
+}
+
+/** Caller input keyed by template variable names, with fixed values filled in. */
+export function toTemplateInput(contract: VariableSpec[], input: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...input };
+  for (const s of contract) {
+    if (s.value === undefined && s.from === undefined) continue;
+    delete out[s.name];
+    if (s.from !== undefined) delete out[s.from];
+  }
+  for (const s of contract) {
+    if (s.value !== undefined) out[s.name] = s.value;
+    else if (s.from !== undefined && Object.prototype.hasOwnProperty.call(input, s.from)) out[s.name] = input[s.from];
+  }
+  return out;
 }

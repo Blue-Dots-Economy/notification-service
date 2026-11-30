@@ -144,6 +144,7 @@ export const smsProvider: ProviderDefinition = {
     ...Object.fromEntries(Object.entries(OTP_TEMPLATES).map(([key, row]) => [key, row.provider_template_id])),
   },
   allowRawTemplateId: true,
+  configuredTemplates: Object.values(OTP_TEMPLATES),
 
   // Named variables (the DLT template's placeholders), sent as strings.
   schema: z.record(z.string(), z.string()),

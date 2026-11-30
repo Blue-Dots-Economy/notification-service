@@ -409,7 +409,9 @@ meaningless id. Adding a provider means declaring both fields.
 **Locale chain.** A requested `xx-YY` resolves `xx-YY` → `xx` → `NS_DEFAULT_LOCALE`.
 
 **Variable contract** (`contract.ts`) is a list of `{ name, required, type: string|number|url,
-sensitive, raw, urlHosts? }`. It is enforced at publish (every `{{token}}` in a stored body is
+sensitive, raw, urlHosts?, from?, value? }`. `from` (the caller's name for the value) and `value`
+(a fixed value, never caller input) are valid on provider-rendered templates only (MSG91), where
+the vendor matches placeholders by name. It is enforced at publish (every `{{token}}` in a stored body is
 declared, every declared variable is used) and again on each send, **before** any vendor call:
 - Unknown variables are rejected; required ones must be present and non-empty.
 - Names that exist on `Object.prototype` (`constructor`, `toString`, ...) are rejected, and values
@@ -466,7 +468,10 @@ environment defaults. The one exception is the seed's **own untouched draft** (`
 to it in place (`reapplySeedDraft`, which leaves `updated_at` alone) and retries publish; once an admin
 edits, publishes or adds a row, it is `exists`. A publish failure logs `seeded_draft` at **warn**. If rows exist only for another vendor (the deployment switched vendor), the
 current vendor's template is created and published, which retires the old vendor's active row. Replicas booting together
-serialise on a session advisory lock. Seeding is non-fatal (logged, never blocks listen) and is
+serialise on a session advisory lock. A `login_otp` row in the vendor's template configs
+(`MSG91_TEMPLATE_LOGIN_OTP`) is used instead of the bare id, and every other configured row of this
+network (`MSG91_TEMPLATE_*`, `PINNACLE_TEMPLATE_*`, `PINNACLE_TEMPLATES_FILE`) is seeded the same
+way, so a deployment's private SMS templates reach the registry. Seeding is non-fatal (logged, never blocks listen) and is
 skipped when `NS_NETWORK` is unset; a template that fails publish validation is left as a draft and retried next boot.
 
 **Catalogue** (`src/lib/catalogue/`: `schema`, `seed`, `export`; route `src/routes/admin-export.ts`).

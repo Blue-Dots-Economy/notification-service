@@ -10,7 +10,8 @@ const repo = vi.hoisted(() => ({
 }));
 vi.mock('../../db/client', () => ({ getPool: () => ({ connect: async () => client }) }));
 vi.mock('../../network', () => ({ currentNetwork: () => 'n', NetworkNotConfigured: class extends Error {} }));
-vi.mock('../../providers', () => ({ providers: { sms: { vendor: 'msg91', renders: 'provider', templates: {} } } }));
+const sms = vi.hoisted(() => ({ vendor: 'msg91', renders: 'provider', templates: {}, configuredTemplates: [] as unknown[] }));
+vi.mock('../../providers', () => ({ providers: { sms } }));
 vi.mock('../repo', async (importOriginal) => ({ ...(await importOriginal<typeof import('../repo')>()), ...repo }));
 
 const { seedBuiltinTemplates } = await import('../seed');
@@ -27,6 +28,7 @@ beforeEach(() => {
   client.query.mockResolvedValue({ rows: [] });
   repo.listTemplates.mockResolvedValue([{ provider: 'msg91' }]);
   process.env.SMS_LOGIN_OTP_TEMPLATE_ID = 'flow-otp';
+  sms.configuredTemplates = [];
 });
 
 describe('seedBuiltinTemplates lock handling', () => {
@@ -126,5 +128,55 @@ describe('seedBuiltinTemplates retry of its own draft', () => {
     expect(await seedBuiltinTemplates()).toBe('seeded_draft');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('incomplete_template'));
     warn.mockRestore();
+  });
+});
+
+describe('seedBuiltinTemplates configured template rows', () => {
+  const row = (key: string, over: Record<string, unknown> = {}) => ({
+    template_key: key, network: 'n', channel: 'sms', locale: 'en', provider: 'msg91', provider_template_id: `id-${key}`,
+    variables: [
+      { name: 'num', from: 'message', sensitive: true },
+      { name: 'urg', type: 'url', value: 'https://app.example.org' },
+    ],
+    ...over,
+  });
+
+  beforeEach(() => {
+    repo.listTemplates.mockResolvedValue([]);
+    repo.createTemplateDraft.mockImplementation(async (input: { templateKey: string }) => ({ id: input.templateKey }));
+    repo.publishTemplate.mockResolvedValue({});
+  });
+
+  it('seeds login_otp from its configured row, keeping from and value', async () => {
+    sms.configuredTemplates = [row('login_otp')];
+    expect(await seedBuiltinTemplates()).toBe('seeded_active');
+    expect(repo.createTemplateDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        templateKey: 'login_otp',
+        providerTemplateId: 'id-login_otp',
+        variables: [
+          { name: 'num', required: true, type: 'string', sensitive: true, raw: false, from: 'message' },
+          { name: 'urg', required: true, type: 'url', sensitive: false, raw: false, value: 'https://app.example.org' },
+        ],
+      }),
+      'system:seed',
+    );
+  });
+
+  it('seeds every other row of this network and skips other networks', async () => {
+    sms.configuredTemplates = [row('signals_signin_otp'), row('aggregator_signin_otp', { network: 'other' })];
+    await seedBuiltinTemplates();
+    const keys = repo.createTemplateDraft.mock.calls.map(([input]) => (input as { templateKey: string }).templateKey);
+    expect(keys).toEqual(['login_otp', 'signals_signin_otp']);
+  });
+
+  it('leaves a configured row alone once the vendor has one', async () => {
+    sms.configuredTemplates = [row('signals_signin_otp')];
+    repo.listTemplates.mockImplementation(async ({ templateKey }: { templateKey: string }) =>
+      templateKey === 'signals_signin_otp' ? [{ provider: 'msg91', status: 'active' }] : [],
+    );
+    await seedBuiltinTemplates();
+    const keys = repo.createTemplateDraft.mock.calls.map(([input]) => (input as { templateKey: string }).templateKey);
+    expect(keys).toEqual(['login_otp']);
   });
 });

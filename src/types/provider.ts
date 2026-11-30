@@ -1,3 +1,4 @@
+import type { TemplateConfig } from '../lib/providers/sms/template_config';
 import { ZodType } from 'zod';
 import type { Rendered } from '../lib/templates/render';
 import type { Email_attachment } from '../lib/providers/email/sendMailCore';
@@ -77,6 +78,8 @@ export interface ProviderDefinition {
    * matches on it, and a drifted body is scrubbed downstream, not rejected.
    */
   bodies?: ProviderTemplateMap;
+  /** Template rows this deployment configured for the vendor; seeded into the registry at boot. */
+  configuredTemplates?: TemplateConfig[];
   /**
    * When true, a `template_id` not found in `templates` is passed through to the
    * provider verbatim as a raw provider-side id (SMS: callers send DLT flow ids
