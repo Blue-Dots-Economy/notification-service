@@ -419,7 +419,8 @@ declared, every declared variable is used) and again on each send, **before** an
 - Values must be a string, a finite number or a boolean; `number` must match `^-?\d+(\.\d+)?$`.
 - `url` must be `http(s)` with no userinfo. `urlHosts` is an allowlist with subdomain matching and
   one trailing dot tolerated. The stored and rendered value is the normalised `url.href`, so what
-  was validated is what is sent.
+  was validated is what is sent, except that a bare origin sent without a trailing slash keeps it
+  off (`https://example.in` stays as is): DLT-approved SMS text is matched byte for byte.
 - Error messages name variables, never their values.
 - Publish also rejects any `{{` or `}}` that is not part of a valid `{{name}}` token, e.g.
   `{{ name }}` (`undeclared_token`, `details: { malformed: true }`, all channels; checked before the
@@ -457,7 +458,9 @@ variables and sends nothing.
 
 **`login_otp` seeding** (`seed.ts`, called from `server.ts` after recovery). At boot the SMS
 `login_otp` template is created and published from the **explicitly configured** id for the current
-vendor, with the provider's body and contract `message` (required, sensitive): msg91 reads
+vendor, with the provider's body and one required, sensitive variable: `message` on pinnacle, and on
+msg91 `var` with `from: "message"`, because the MSG91 flow's one placeholder is `##var##` and
+callers send the code as `message` (a `{{message}}` token in the body becomes `{{var}}`). msg91 reads
 `SMS_LOGIN_OTP_TEMPLATE_ID` directly (the provider map's hardcoded fallback flow id is never
 seeded), pinnacle reads `PINNACLE_LOGIN_OTP_TEMPLATE_ID` via its provider map; unset or blank →
 `skipped_no_id`. Existence is checked **per vendor**: any `login_otp` row (any status/locale) whose
@@ -466,7 +469,10 @@ environment defaults. The one exception is the seed's **own untouched draft** (`
 'system:seed'`, still `draft`, `updated_at = created_at`): e.g. Pinnacle with
 `PINNACLE_LOGIN_OTP_TEMPLATE_ID` set before `SMS_LOGIN_OTP_BODY`. Every boot re-applies the env values
 to it in place (`reapplySeedDraft`, which leaves `updated_at` alone) and retries publish; once an admin
-edits, publishes or adds a row, it is `exists`. A publish failure logs `seeded_draft` at **warn**. If rows exist only for another vendor (the deployment switched vendor), the
+edits, publishes or adds a row, it is `exists`. A second exception: on msg91, when every `login_otp`
+row was created and published by the seed and the active one declares a lone `message`, a new
+version with the `var` contract (same id, locale and body) is published, since a `message` variable
+fills no placeholder and MSG91 would send the SMS without the code. A publish failure logs `seeded_draft` at **warn**. If rows exist only for another vendor (the deployment switched vendor), the
 current vendor's template is created and published, which retires the old vendor's active row. Replicas booting together
 serialise on a session advisory lock. A `login_otp` row in the vendor's template configs
 (`MSG91_TEMPLATE_LOGIN_OTP`) is used instead of the bare id, and every other configured row of this
@@ -861,7 +867,7 @@ was fixed (#46).
 
 ## Testing Notes
 
-vitest 4, 808 unit tests across 58 files, plus 160 integration tests across 17 files. The unit suite runs in about a second because Redis
+vitest 4, 870 unit tests across 58 files, plus 161 integration tests across 17 files. The unit suite runs in about a second because Redis
 is a **fake** and Postgres is mocked, not containers.
 
 **Provider tests must mock `src/lib/metrics.ts`.** It imports `./redis`, which opens a real

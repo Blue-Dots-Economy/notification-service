@@ -139,8 +139,9 @@ function normalise(spec: VariableSpec, value: unknown): string {
     if (spec.urlHosts && !hostAllowed(hostname, spec.urlHosts)) {
       throw new TemplateError('invalid_variable', `${spec.name} host is not allowed`, { variable: spec.name });
     }
-    // The normalised form, so what was validated is what is sent.
-    return url.href;
+    // The normalised form, so what was validated is what is sent. A bare origin
+    // keeps its missing slash: DLT-approved SMS text is matched byte for byte.
+    return url.href === `${s}/` ? s : url.href;
   }
 
   return s;

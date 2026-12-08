@@ -131,6 +131,72 @@ describe('seedBuiltinTemplates retry of its own draft', () => {
   });
 });
 
+describe('seedBuiltinTemplates msg91 bare-id login_otp', () => {
+  const VAR = { name: 'var', from: 'message', required: true, type: 'string', sensitive: true, raw: false };
+  const legacyActive = (over: Record<string, unknown> = {}) => ({
+    id: 'a1', provider: 'msg91', status: 'active', createdBy: 'system:seed', publishedBy: 'system:seed', version: 1,
+    locale: 'en', providerTemplateId: 'flow-old', bodyText: 'Your OTP is {{message}}', approvalRef: null,
+    variables: [{ name: 'message', required: true, type: 'string', sensitive: true, raw: false }], createdAt: t0, updatedAt: t0,
+    ...over,
+  });
+
+  it('seeds the code into MSG91 ##var## from the caller message', async () => {
+    repo.listTemplates.mockResolvedValue([]);
+    repo.createTemplateDraft.mockResolvedValue({ id: 'n1' });
+    repo.publishTemplate.mockResolvedValue({});
+    process.env.SMS_LOGIN_OTP_BODY = 'Your OTP is {{message}}';
+    expect(await seedBuiltinTemplates()).toBe('seeded_active');
+    delete process.env.SMS_LOGIN_OTP_BODY;
+    expect(repo.createTemplateDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ templateKey: 'login_otp', providerTemplateId: 'flow-otp', bodyText: 'Your OTP is {{var}}', variables: [VAR] }),
+      'system:seed',
+    );
+  });
+
+  it('republishes its own active row that declares a lone message, keeping its id', async () => {
+    repo.listTemplates.mockResolvedValue([legacyActive()]);
+    repo.createTemplateDraft.mockResolvedValue({ id: 'n2' });
+    repo.publishTemplate.mockResolvedValue({});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(await seedBuiltinTemplates()).toBe('seeded_active');
+    expect(repo.createTemplateDraft).toHaveBeenCalledWith(
+      expect.objectContaining({ locale: 'en', providerTemplateId: 'flow-old', bodyText: 'Your OTP is {{var}}', variables: [VAR] }),
+      'system:seed',
+    );
+    expect(repo.publishTemplate).toHaveBeenCalledWith('n2', 'system:seed');
+  });
+
+  it.each([
+    ['an admin published it', legacyActive({ publishedBy: 'hmac:ops' })],
+    ['an admin created it', legacyActive({ createdBy: 'hmac:ops' })],
+    ['it already uses var', legacyActive({ variables: [VAR] })],
+  ])('leaves the row alone when %s', async (_label, active) => {
+    repo.listTemplates.mockResolvedValue([active]);
+    expect(await seedBuiltinTemplates()).toBe('exists');
+    expect(repo.createTemplateDraft).not.toHaveBeenCalled();
+  });
+
+  it('keeps message for pinnacle, which renders the body itself', async () => {
+    sms.vendor = 'pinnacle';
+    (sms.templates as Record<string, string>).login_otp = 'dlt-1';
+    process.env.SMS_LOGIN_OTP_BODY = 'Your OTP is {{message}}';
+    repo.listTemplates.mockResolvedValue([]);
+    repo.createTemplateDraft.mockResolvedValue({ id: 'p1' });
+    repo.publishTemplate.mockResolvedValue({});
+    try {
+      expect(await seedBuiltinTemplates()).toBe('seeded_active');
+      expect(repo.createTemplateDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ bodyText: 'Your OTP is {{message}}', variables: [expect.objectContaining({ name: 'message' })] }),
+        'system:seed',
+      );
+    } finally {
+      sms.vendor = 'msg91';
+      delete (sms.templates as Record<string, string>).login_otp;
+      delete process.env.SMS_LOGIN_OTP_BODY;
+    }
+  });
+});
+
 describe('seedBuiltinTemplates configured template rows', () => {
   const row = (key: string, over: Record<string, unknown> = {}) => ({
     template_key: key, network: 'n', channel: 'sms', locale: 'en', provider: 'msg91', provider_template_id: `id-${key}`,

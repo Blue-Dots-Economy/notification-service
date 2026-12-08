@@ -112,7 +112,7 @@ describe('sendRendered', () => {
     expect(res).toMatchObject({ ok: false, retryable: false });
   });
 
-  it('msg91 sends flow id + variables', async () => {
+  it('msg91 sends flow id + variables under their declared names', async () => {
     const res = await msg91Provider.sendRendered!({
       to: '+919999999999', providerTemplateId: 'flow-1',
       rendered: { mode: 'provider', channel: 'sms', providerTemplateId: 'flow-1', variables: { message: '42' } },
@@ -120,6 +120,6 @@ describe('sendRendered', () => {
     expect(res.ok).toBe(true);
     const body = JSON.parse((vi.mocked(fetch).mock.calls[0]![1] as RequestInit).body as string);
     expect(body.template_id).toBe('flow-1');
-    expect(body.recipients[0]).toMatchObject({ var: '42' });
+    expect(body.recipients[0]).toEqual({ mobiles: '919999999999', message: '42' });
   });
 });

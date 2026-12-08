@@ -176,6 +176,14 @@ describe('security hardening', () => {
     expect(result.link).toBe('https://blue-dots.org/path');
   });
 
+  it('keeps a bare origin without the trailing slash href would add', () => {
+    const contract = [v({ name: 'link', type: 'url', urlHosts: ['blue-dots.org'] })];
+    expect(validateVariables(contract, { link: 'https://blue-dots.org' }).link).toBe('https://blue-dots.org');
+    expect(validateVariables(contract, { link: 'https://blue-dots.org/' }).link).toBe('https://blue-dots.org/');
+    expect(validateVariables(contract, { link: 'HTTPS://Blue-Dots.org' }).link).toBe('https://blue-dots.org/');
+    expect(validateVariables(contract, { link: 'https://blue-dots.org/a?b=1' }).link).toBe('https://blue-dots.org/a?b=1');
+  });
+
   it('does not expose sensitive values in error messages', () => {
     const contract = [v({ name: 'otp', sensitive: true, type: 'string' })];
     try {

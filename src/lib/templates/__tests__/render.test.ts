@@ -126,7 +126,7 @@ describe('renderTemplate — from and value', () => {
   it('sends the caller value under the template name and adds the fixed value', () => {
     expect(renderTemplate(t, 'provider', { message: '482913' })).toEqual({
       mode: 'provider', channel: 'sms', providerTemplateId: 'flow',
-      variables: { num: '482913', urg: 'https://app.example.org/' },
+      variables: { num: '482913', urg: 'https://app.example.org' },
     });
   });
 

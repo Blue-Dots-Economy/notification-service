@@ -66,9 +66,10 @@ export async function sendSmsWithMsg91(
   const phone = to.startsWith('+') ? to.slice(1) : to;
 
   // MSG91 Flow renders the DLT-approved template from named variables carried
-  // per recipient (`{ mobiles, name, link, ... }`). The single-variable OTP
-  // template uses `##var##` and its callers send `{ message }`, so that lone key
-  // maps to `var`. Any other shape is spread as named vars.
+  // per recipient (`{ mobiles, name, link, ... }`). On the legacy path the
+  // single-variable OTP template uses `##var##` and its callers send
+  // `{ message }`, so that lone key maps to `var`. Declared variables (a
+  // configured row, or a registry template) are sent under their own names.
   const keys = Object.keys(variables);
   const recipientVars =
     !asDeclared && keys.length === 1 && keys[0] === 'message'
@@ -169,6 +170,6 @@ export const smsProvider: ProviderDefinition = {
     if (rendered.mode !== 'provider' || !providerTemplateId) {
       return { ok: false, retryable: false, error: 'rendered mode not supported by msg91' };
     }
-    return sendSmsWithMsg91(to, providerTemplateId, rendered.variables);
+    return sendSmsWithMsg91(to, providerTemplateId, rendered.variables, true);
   },
 };

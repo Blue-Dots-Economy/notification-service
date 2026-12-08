@@ -8,7 +8,7 @@ vi.mock('../vendors', () => ({ channelVendor: (c: string) => (c === 'sms' ? { ve
 
 import { closeDb, getPool } from '../../db/client';
 import { runMigrations } from '../../db/migrate';
-import { listTemplates, createTemplateDraft, updateTemplateDraft } from '../repo';
+import { listTemplates, createTemplateDraft, publishTemplate, updateTemplateDraft } from '../repo';
 import { seedBuiltinTemplates } from '../seed';
 
 beforeAll(async () => { await runMigrations(); });
@@ -26,7 +26,23 @@ describe('seedBuiltinTemplates', () => {
     expect(await seedBuiltinTemplates()).toBe('seeded_active');
     const [t] = await listTemplates({ channel: 'sms', templateKey: 'login_otp' });
     expect(t).toMatchObject({ status: 'active', provider: 'msg91', providerTemplateId: 'flow-otp', createdBy: 'system:seed' });
-    expect(t!.variables).toEqual([{ name: 'message', required: true, type: 'string', sensitive: true, raw: false }]);
+    expect(t!.variables).toEqual([{ name: 'var', from: 'message', required: true, type: 'string', sensitive: true, raw: false }]);
+  });
+
+  it('republishes its own msg91 login_otp that declares a lone message under the var contract', async () => {
+    const legacy = await createTemplateDraft(
+      { channel: 'sms', templateKey: 'login_otp', providerTemplateId: 'flow-old', variables: [{ name: 'message', required: true, type: 'string', sensitive: true, raw: false }] },
+      'system:seed',
+    );
+    await publishTemplate(legacy.id, 'system:seed');
+    expect(await seedBuiltinTemplates()).toBe('seeded_active');
+    const rows = await listTemplates({ channel: 'sms', templateKey: 'login_otp' });
+    const active = rows.filter((r) => r.status === 'active');
+    expect(active).toHaveLength(1);
+    expect(active[0]).toMatchObject({ version: 2, providerTemplateId: 'flow-old' });
+    expect(active[0]!.variables).toEqual([{ name: 'var', from: 'message', required: true, type: 'string', sensitive: true, raw: false }]);
+    expect(rows.find((r) => r.id === legacy.id)!.status).toBe('retired');
+    expect(await seedBuiltinTemplates()).toBe('exists');
   });
 
   it('seeds pinnacle with its body', async () => {

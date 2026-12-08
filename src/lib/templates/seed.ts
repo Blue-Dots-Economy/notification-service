@@ -7,7 +7,7 @@ import { TemplateError } from './errors';
 import { isOtpTemplate } from '../audit/redact';
 import type { VariableSpec } from '../db/schema';
 import type { TemplateConfig } from '../providers/sms/template_config';
-import { createTemplateDraft, isUntouchedSeedDraft, listTemplates, publishTemplate, reapplySeedDraft, type TemplateDraftInput } from './repo';
+import { createTemplateDraft, isUntouchedSeedDraft, listTemplates, publishTemplate, reapplySeedDraft, SEED_ACTOR, type TemplateDraftInput } from './repo';
 
 const SEED_LOCK = 'notification-service:seed';
 /** Server-side bound on the seed-lock wait; the client bound sits just above it. */
@@ -137,17 +137,68 @@ async function seedLoginOtp(): Promise<SeedOutcome> {
   const row = sms.configuredTemplates?.find((r) => r.template_key === 'login_otp');
   if (row) return seedSmsTemplate(sms.vendor, 'login_otp', configuredRowValues(row));
   const id = configuredLoginOtpId(sms);
+  const msg91 = sms.vendor === 'msg91';
+  if (msg91 && id) {
+    const upgraded = await upgradeSeededMsg91LoginOtp();
+    if (upgraded) return upgraded;
+  }
+  const body = sms.bodies?.login_otp || process.env.SMS_LOGIN_OTP_BODY || null;
   return seedSmsTemplate(
     sms.vendor,
     'login_otp',
     id
       ? {
           providerTemplateId: id,
-          bodyText: sms.bodies?.login_otp || process.env.SMS_LOGIN_OTP_BODY || null,
-          variables: [{ name: 'message', required: true, type: 'string', sensitive: true, raw: false }],
+          bodyText: msg91 ? msg91OtpBody(body) : body,
+          variables: [msg91 ? MSG91_OTP_VARIABLE : { name: 'message', required: true, type: 'string', sensitive: true, raw: false }],
         }
       : undefined,
   );
+}
+
+/** MSG91's bare-id OTP flow has one placeholder, `##var##`; callers send the code as `message`. */
+const MSG91_OTP_VARIABLE: VariableSpec = { name: 'var', from: 'message', required: true, type: 'string', sensitive: true, raw: false };
+
+function msg91OtpBody(body: string | null): string | null {
+  return body?.split('{{message}}').join('{{var}}') ?? null;
+}
+
+/**
+ * Republish the seed's own msg91 login_otp under the `var` contract when its
+ * active row declares a lone `message`: sent as declared, that name would fill
+ * no placeholder and MSG91 would deliver the SMS without the code. Only rows
+ * the seed created and published qualify; an admin's row is left alone.
+ */
+async function upgradeSeededMsg91LoginOtp(): Promise<SeedOutcome | undefined> {
+  const own = (await listTemplates({ channel: 'sms', templateKey: 'login_otp' })).filter((t) => t.provider === 'msg91');
+  const active = own.find((t) => t.status === 'active');
+  const bySeed = own.every((t) => t.createdBy === SEED_ACTOR && (t.publishedBy == null || t.publishedBy === SEED_ACTOR));
+  const vars = active?.variables ?? [];
+  if (!active || !bySeed || vars.length !== 1 || vars[0]!.name !== 'message' || vars[0]!.from !== undefined) return undefined;
+
+  const draft = await createTemplateDraft(
+    {
+      channel: 'sms',
+      templateKey: 'login_otp',
+      locale: active.locale,
+      providerTemplateId: active.providerTemplateId,
+      bodyText: msg91OtpBody(active.bodyText),
+      approvalRef: active.approvalRef,
+      variables: [{ ...MSG91_OTP_VARIABLE, sensitive: vars[0]!.sensitive }],
+    },
+    SEED_ACTOR,
+  );
+  try {
+    await publishTemplate(draft.id, SEED_ACTOR);
+    console.log('login_otp republished for msg91 with the var contract');
+    return 'seeded_active';
+  } catch (e) {
+    if (e instanceof TemplateError) {
+      console.warn(`login_otp var contract left as a draft: ${e.code}`);
+      return 'seeded_draft';
+    }
+    throw e;
+  }
 }
 
 /** Every other SMS template row the deployment configured for its vendor, seeded like login_otp. */
