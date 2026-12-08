@@ -1,10 +1,9 @@
 import { readFileSync } from 'fs';
-import { z } from 'zod';
 import { ProviderDefinition, ProviderSendResult } from '../../../types/provider';
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
 import { isTimeoutError, providerTimeoutMs } from '../http';
-import { MAX_LENGTH, messageType, renderBody, UnresolvedTemplateVariables } from './render';
+import { MAX_LENGTH, messageType } from './render';
 import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } from './template_config';
 
 /**
@@ -12,11 +11,12 @@ import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } fr
  *
  * Unlike MSG91 Flow, Pinnacle renders nothing: it takes the final `text` plus
  * DLT identifiers, which the operator matches against the registered template.
- * This adapter renders the body (see `./render`) and attaches the DLT metadata.
+ * NS renders the stored body at accept (`renders: 'ns'`); this adapter sends that
+ * text with the DLT metadata.
  *
  * DLT ids are issued against the sending principal entity (the adopter), so
- * `sender`/`dltentityid` are deployment-wide config, while `dlttempid` varies
- * per template and arrives as the `template_id`.
+ * `sender`/`dltentityid` are deployment-wide config (a template may override
+ * them), while `dlttempid` is the template's provider template id.
  * Design: docs/superpowers/specs/2026-09-14-pinnacle-sms-provider-design.md
  */
 
@@ -181,49 +181,6 @@ function readResponse(payload: any): { ok: boolean; code: string; message?: stri
     message: payload?.msg ?? payload?.message ?? payload?.description,
     uniqueid: Array.isArray(payload?.data) ? payload.data[0]?.uniqueid : undefined,
   };
-}
-
-export async function sendSmsWithPinnacle(
-  to: string,
-  template_id: string,
-  variables: Record<string, string>,
-  body: string | undefined,
-  _job_id: string | undefined,
-  env = process.env
-): Promise<ProviderSendResult> {
-  const config = loadPinnacleConfig(env);
-  if ('error' in config) {
-    await metrics.incr('ns_sms_send_total', { provider: 'pinnacle', result: 'failed' });
-    return { ok: false, error: config.error, retryable: false };
-  }
-
-  if (!body) {
-    // Pinnacle cannot render, so a template with no configured body cannot be
-    // sent at all. Permanent: no number of retries produces a body.
-    await metrics.incr('ns_sms_send_total', { provider: 'pinnacle', result: 'failed' });
-    return {
-      ok: false,
-      error: `no body configured for template_id=${template_id}; pinnacle renders no templates`,
-      retryable: false,
-    };
-  }
-
-  let text: string;
-  try {
-    text = renderBody(body, variables ?? {});
-  } catch (err) {
-    await metrics.incr('ns_sms_send_total', { provider: 'pinnacle', result: 'failed' });
-    return {
-      ok: false,
-      error:
-        err instanceof UnresolvedTemplateVariables
-          ? `missing template variables: ${err.missing.join(', ')}`
-          : 'body render failed',
-      retryable: false,
-    };
-  }
-
-  return sendPinnacleText(to, template_id, text, {}, _job_id, env);
 }
 
 export interface PinnacleDltOverrides {
@@ -404,27 +361,7 @@ export const pinnacleSmsProvider: ProviderDefinition = {
   vendor: 'pinnacle',
   renders: 'ns',
 
-  // Pinnacle's `dlttempid` is the DLT template id itself, so a raw pass-through
-  // id needs no entry here. Only templates this service names need a mapping,
-  // plus a body, since Pinnacle renders nothing.
-  templates: {
-    login_otp: process.env.PINNACLE_LOGIN_OTP_TEMPLATE_ID ?? '',
-    ...otpTemplates.templates,
-  },
-  bodies: {
-    login_otp: process.env.SMS_LOGIN_OTP_BODY ?? '',
-    ...otpTemplates.bodies,
-  },
   configuredTemplates: otpTemplates.rows,
-  allowRawTemplateId: true,
-
-  schema: z.record(z.string(), z.string()),
-
-  async send({ to, template_id, template_key, variables, body, job_id }) {
-    const notAllowed = linkNotAllowed(template_key ? otpTemplates.urlHosts[template_key] : undefined, variables ?? {});
-    if (notAllowed) return { ok: false, error: notAllowed, retryable: false };
-    return await sendSmsWithPinnacle(to, template_id, variables, body, job_id);
-  },
 
   async sendRendered({ to, rendered, providerTemplateId, dlt, job_id }) {
     if (rendered.mode !== 'ns' || rendered.channel !== 'sms' || !providerTemplateId) {

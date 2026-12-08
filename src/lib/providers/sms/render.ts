@@ -1,39 +1,7 @@
 /**
- * Body rendering for SMS vendors that do not render (Pinnacle takes final text
- * plus DLT ids; MSG91 Flow renders the DLT-approved text itself).
+ * SMS text helpers shared by template rendering/validation and the Pinnacle
+ * adapter: message type detection and the per-type length ceiling.
  */
-
-const TOKEN = /\{\{(\w+)\}\}/g;
-
-export class UnresolvedTemplateVariables extends Error {
-  constructor(public readonly missing: string[]) {
-    super(`unresolved template variables: ${missing.join(', ')}`);
-    this.name = 'UnresolvedTemplateVariables';
-  }
-}
-
-/**
- * Substitute `{{token}}` placeholders in `body` from `variables`.
- *
- * Throws UnresolvedTemplateVariables on any token with no (or an empty) value:
- * an unsubstituted `{{name}}` would reach the handset verbatim and no longer
- * match the DLT-approved text.
- */
-export function renderBody(body: string, variables: Record<string, unknown>): string {
-  const missing: string[] = [];
-
-  const out = body.replace(TOKEN, (_match, name: string) => {
-    const value = variables?.[name];
-    if (value === undefined || value === null || value === '') {
-      missing.push(name);
-      return '';
-    }
-    return String(value);
-  });
-
-  if (missing.length) throw new UnresolvedTemplateVariables([...new Set(missing)]);
-  return out;
-}
 
 /**
  * Pinnacle's `messagetype`: `TXT` for Latin-1 text, `UNI` for anything else.

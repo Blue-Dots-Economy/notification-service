@@ -25,7 +25,6 @@ const request = {
   to: 'asha.k@example.org',
   subject: 'Your code',
   html: `<p>Your code is ${OTP}. Or open ${LINK}</p>`,
-  activationUrl: LINK,
 };
 
 let logged: () => string;
@@ -47,17 +46,15 @@ afterEach(() => {
 });
 
 describe('MAIL_LOG=true', () => {
-  it('never logs the activation link or OTP, and masks the recipient', async () => {
-    await sendMail({ ...request, activationUrl: OTP });
+  it('never logs the link or OTP in the body, and masks the recipient', async () => {
     await sendMail(request);
 
     const out = logged();
-    expect(sendMailSpy).toHaveBeenCalledTimes(2);
+    expect(sendMailSpy).toHaveBeenCalledTimes(1);
     expect(out).not.toContain(OTP);
     expect(out).not.toContain('tok_SECRET123');
     expect(out).not.toContain('asha.k@example.org');
     expect(out).toContain('a***@example.org');
-    expect(out).toMatch(/activation link: present/i);
   });
 
   it('logs only safe fields of a failed send, not the whole error object', async () => {
