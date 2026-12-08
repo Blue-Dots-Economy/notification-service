@@ -1,18 +1,14 @@
 import redis from './redis';
 
 /**
- * Prometheus counters for the send path.
+ * Prometheus counters and gauges, stored in Redis because the worker that
+ * performs every send runs in a separate process from the API server that
+ * serves `/metrics` (see `src/server.ts`). An in-process registry would expose
+ * an API process that has sent nothing.
  *
- * These live in Redis rather than in process memory because the worker that
- * performs every send runs in a SEPARATE process from the API server that
- * serves `/metrics` (see `src/server.ts`). An in-process registry — prom-client
- * or hand-rolled — would expose an API process that has sent nothing, and the
- * counters that matter would be invisible. Redis is already the shared state
- * for everything else here, so it is the natural place.
- *
- * Counters only. Queue depths are read live from `getQueueMetrics()` at scrape
- * time, so they are never stale, and `setGauge` covers the one value nothing
- * else observes (provider balance).
+ * Queue depths are not stored: they are read live from `getQueueMetrics()` at
+ * scrape time. `setGauge` holds values nothing else observes (provider balance,
+ * partition default rows, content load time).
  */
 
 const COUNTERS_KEY = 'metrics:counters';
@@ -22,10 +18,9 @@ export type Labels = Record<string, string>;
 
 /**
  * `|`, `,` and `=` are the field encoding's own delimiters, so a label value
- * containing one would round-trip through `parseField` as a different series —
- * or as a malformed name, which makes Prometheus reject the ENTIRE scrape
- * document, not just that line. Values reaching here come from provider
- * responses, so they are not ours to trust.
+ * containing one would round-trip through `parseField` as a different series,
+ * or as a malformed name, which makes Prometheus reject the whole scrape
+ * document. Values can come from provider responses, so they are untrusted.
  */
 function sanitiseLabelValue(value: string): string {
   return value.replace(/[|,=]/g, '_');
@@ -52,9 +47,8 @@ function parseField(raw: string): { name: string; labels: Labels } {
 }
 
 /**
- * Metrics must never be able to fail a send. Every write is best-effort: a
- * Redis hiccup while recording that an SMS went out must not turn a delivered
- * message into a retry.
+ * Best-effort, never throws: a Redis hiccup while recording a send must not
+ * turn a delivered message into a retry.
  */
 export async function incr(name: string, labels: Labels = {}, by = 1): Promise<void> {
   try {
@@ -89,6 +83,29 @@ const HELP: Record<string, [type: string, help: string]> = {
   ns_sms_send_total: ['counter', 'SMS sends attempted, by provider and outcome.'],
   ns_sms_provider_error_total: ['counter', 'SMS provider error responses, by provider and code.'],
   ns_job_dlq_total: ['counter', 'Jobs dead-lettered, by channel and reason.'],
+  ns_job_expired_total: ['counter', 'Jobs that passed their deadline and were never sent, by channel.'],
+  ns_job_dropped_total: [
+    'counter',
+    'Redacted (OTP) jobs that failed and were deliberately not dead-lettered, by channel and reason.',
+  ],
+  ns_rate_limited_total: ['counter', 'Sends deferred because no vendor token was available, by channel and priority.'],
+  ns_send_rejected_total: ['counter', 'POST /v1/notify sends refused at planning, by kind and code.'],
+  ns_send_fallthrough_total: [
+    'counter',
+    'first_available sends that moved to their next channel after a delivery failed, by from and to channel.',
+  ],
+  ns_audit_write_failures_total: [
+    'counter',
+    'Best-effort audit status writes that failed, by stage (the status being written).',
+  ],
+  ns_recovery_abandoned_total: [
+    'counter',
+    'Open recoverable attempts older than RECOVERY_MAX_AGE_HOURS marked failed by recovery instead of re-sent.',
+  ],
+  ns_partition_default_rows: [
+    'gauge',
+    '1 when a partitioned table\'s default partition is non-empty, 0 otherwise, by parent. Non-empty blocks partition pre-making for that range.',
+  ],
   ns_provider_balance: ['gauge', 'Provider account balance, where the provider exposes one.'],
   ns_provider_balance_updated_at: [
     'gauge',
@@ -97,6 +114,14 @@ const HELP: Record<string, [type: string, help: string]> = {
   ns_provider_balance_poll_failures_total: [
     'counter',
     'Balance polls that failed, by provider and reason.',
+  ],
+  ns_content_load_failures_total: [
+    'counter',
+    'Content loads (boot or reload) that failed, by provider. The last good content keeps being served.',
+  ],
+  ns_content_loaded: [
+    'gauge',
+    'Unix time of the latest successful load of this content (version, fingerprint = first 12 hex of the file sha256), by provider. Alert on staleness.',
   ],
   ns_queue_depth: ['gauge', 'Jobs currently in each queue.'],
   ns_retry_eta_seconds: ['gauge', 'Seconds until the oldest scheduled retry is due.'],
@@ -117,11 +142,8 @@ export async function renderPrometheus(
   // at the point of use, so a shape change cannot emit a NaN series.
   queue: Record<string, unknown>
 ): Promise<string> {
-  // Deliberately NOT caught. `incr` swallows because it has a send in flight to
-  // protect; this has none. Serving 200 with the counters silently absent looks
-  // to Prometheus like a healthy service with no traffic, which is the one
-  // reading that makes every alert built on these metrics unable to fire.
-  // Failing the scrape is what surfaces as `up == 0`.
+  // Not caught: serving 200 without the counters looks like a healthy service
+  // with no traffic, so no alert could fire. A failed scrape surfaces as `up == 0`.
   const [counters, gauges] = await Promise.all([
     redis.hgetall(COUNTERS_KEY),
     redis.hgetall(GAUGES_KEY),
@@ -140,7 +162,7 @@ export async function renderPrometheus(
   }
 
   // Queue depths are read live, so a scrape always reflects the real backlog.
-  for (const q of ['realtime', 'other', 'retry_count', 'dlq'] as const) {
+  for (const q of ['realtime', 'other', 'bulk', 'retry_count', 'dlq'] as const) {
     const value = queue[q];
     if (typeof value === 'number') {
       push('ns_queue_depth', formatSeries('ns_queue_depth', { queue: q }, value));
