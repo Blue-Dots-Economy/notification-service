@@ -471,7 +471,10 @@ current vendor's template is created and published, which retires the old vendor
 serialise on a session advisory lock. A `login_otp` row in the vendor's template configs
 (`MSG91_TEMPLATE_LOGIN_OTP`) is used instead of the bare id, and every other configured row of this
 network (`MSG91_TEMPLATE_*`, `PINNACLE_TEMPLATE_*`, `PINNACLE_TEMPLATES_FILE`) is seeded the same
-way, so a deployment's private SMS templates reach the registry. Seeding is non-fatal (logged, never blocks listen) and is
+way, so a deployment's private SMS templates reach the registry. On a configured row whose key is an
+OTP key (`isOtpTemplate`), a variable that omits `sensitive` and has no fixed `value` is seeded
+`sensitive: true`, so the send is redacted whatever priority the caller uses; an explicit
+`sensitive: false` is kept. Seeding is non-fatal (logged, never blocks listen) and is
 skipped when `NS_NETWORK` is unset; a template that fails publish validation is left as a draft and retried next boot.
 
 **Catalogue** (`src/lib/catalogue/`: `schema`, `seed`, `export`; route `src/routes/admin-export.ts`).

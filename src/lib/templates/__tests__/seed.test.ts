@@ -170,6 +170,25 @@ describe('seedBuiltinTemplates configured template rows', () => {
     expect(keys).toEqual(['login_otp', 'signals_signin_otp']);
   });
 
+  it('defaults sensitive to true on OTP-keyed rows and false elsewhere', async () => {
+    const plain = { variables: [{ name: 'num', from: 'message' }] };
+    sms.configuredTemplates = [row('signals_signin_otp', plain), row('welcome_sms', plain)];
+    await seedBuiltinTemplates();
+    const sensitiveOf = (key: string) => {
+      const call = repo.createTemplateDraft.mock.calls.find(([input]) => (input as { templateKey: string }).templateKey === key);
+      return (call?.[0] as { variables: { sensitive: boolean }[] }).variables[0].sensitive;
+    };
+    expect(sensitiveOf('signals_signin_otp')).toBe(true);
+    expect(sensitiveOf('welcome_sms')).toBe(false);
+  });
+
+  it('keeps an explicit sensitive: false on an OTP-keyed row', async () => {
+    sms.configuredTemplates = [row('signals_signin_otp', { variables: [{ name: 'num', from: 'message', sensitive: false }] })];
+    await seedBuiltinTemplates();
+    const call = repo.createTemplateDraft.mock.calls.find(([input]) => (input as { templateKey: string }).templateKey === 'signals_signin_otp');
+    expect((call?.[0] as { variables: { sensitive: boolean }[] }).variables[0].sensitive).toBe(false);
+  });
+
   it('leaves a configured row alone once the vendor has one', async () => {
     sms.configuredTemplates = [row('signals_signin_otp')];
     repo.listTemplates.mockImplementation(async ({ templateKey }: { templateKey: string }) =>

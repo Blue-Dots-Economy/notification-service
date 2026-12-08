@@ -4,6 +4,7 @@ import { getPool } from '../db/client';
 import { providers } from '../providers';
 import { currentNetwork, NetworkNotConfigured } from '../network';
 import { TemplateError } from './errors';
+import { isOtpTemplate } from '../audit/redact';
 import type { VariableSpec } from '../db/schema';
 import type { TemplateConfig } from '../providers/sms/template_config';
 import { createTemplateDraft, isUntouchedSeedDraft, listTemplates, publishTemplate, reapplySeedDraft, type TemplateDraftInput } from './repo';
@@ -107,6 +108,8 @@ async function seedLocked(): Promise<SeedOutcome> {
 type SeedValues = Pick<TemplateDraftInput, 'locale' | 'providerTemplateId' | 'bodyText' | 'variables' | 'approvalRef'>;
 
 function configuredRowValues(row: TemplateConfig): SeedValues {
+  // A caller-supplied value on an OTP template is the code itself, so it is sensitive unless the row says otherwise.
+  const otp = isOtpTemplate(row.template_key);
   return {
     locale: row.locale,
     providerTemplateId: row.provider_template_id,
@@ -116,7 +119,7 @@ function configuredRowValues(row: TemplateConfig): SeedValues {
       name: v.name,
       required: v.required ?? true,
       type: (v.type ?? 'string') as VariableSpec['type'],
-      sensitive: v.sensitive ?? false,
+      sensitive: v.sensitive ?? (otp && typeof v.value !== 'string'),
       raw: false,
       ...(v.urlHosts ? { urlHosts: v.urlHosts } : {}),
       ...(typeof v.from === 'string' ? { from: v.from } : {}),
