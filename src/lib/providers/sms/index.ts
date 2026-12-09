@@ -1,6 +1,7 @@
 import { ProviderDefinition } from '../../../types/provider';
 import { smsProvider as msg91Provider } from './msg91';
 import { pinnacleSmsProvider } from './pinnacle';
+import { muzztechSmsProvider } from './muzztech';
 
 /**
  * Which SMS vendor this deployment sends through, chosen by `SMS_PROVIDER`.
@@ -14,6 +15,7 @@ import { pinnacleSmsProvider } from './pinnacle';
 const PROVIDERS: Record<string, ProviderDefinition> = {
   msg91: msg91Provider,
   pinnacle: pinnacleSmsProvider,
+  muzztech: muzztechSmsProvider,
 };
 
 export function selectSmsProvider(env = process.env): ProviderDefinition {
