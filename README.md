@@ -790,6 +790,14 @@ field on `/notify`. See `example.env` for the `PINNACLE_*` keys (three are
 required when `SMS_PROVIDER=pinnacle`, and a missing one fails the send
 permanently rather than retrying).
 
+**Muzztech (#214)** is a third vendor, `SMS_PROVIDER=muzztech`, shaped like
+Pinnacle (NS sends the final text plus the DLT template id) but **Send API v1
+only**: its templates live in the NS template registry with `provider:
+"muzztech"`, and a legacy `/notify` send fails permanently. It needs
+`MUZZTECH_API_KEY` and a sender (the template's `sender_id`, else
+`MUZZTECH_SENDER_NAME`). Muzztech answers 200 for an unknown template id and
+fails it at delivery, so check its delivery status, not NS's "ok".
+
 The rest of this section describes the MSG91 path, which is the default.
 
 SMS is delivered through the MSG91 Flow API and accepts **raw provider-side

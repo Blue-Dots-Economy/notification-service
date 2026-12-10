@@ -18,7 +18,6 @@ vi.mock('../../../metrics', () => ({
 }));
 
 import {
-  errorCodeLabel,
   loadPinnacleConfig,
   linkNotAllowed,
   loadOtpTemplates,
@@ -27,6 +26,7 @@ import {
   pollPinnacleBalance,
   sendSmsWithPinnacle,
 } from '../pinnacle';
+import { errorCodeLabel } from '../common';
 import { renderBody } from '../render';
 
 const ENV = {

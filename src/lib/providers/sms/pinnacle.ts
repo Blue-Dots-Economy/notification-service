@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ProviderDefinition, ProviderSendResult } from '../../../types/provider';
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
+import { errorCodeLabel, normalisePhone } from './common';
 import { isTimeoutError, providerTimeoutMs } from '../http';
 import { MAX_LENGTH, messageType, renderBody, UnresolvedTemplateVariables } from './render';
 import { linkNotAllowed, parseTemplateConfig, TemplateConfigFor, urlHostsOf } from './template_config';
@@ -151,20 +152,6 @@ export function loadPinnacleConfig(env = process.env): PinnacleConfig | { error:
     dltTagId: env.PINNACLE_DLT_TAG_ID || undefined,
     tmid: env.PINNACLE_TMID || undefined,
   };
-}
-
-/** Pinnacle wants bare international digits (`918123456789`), never `+`. */
-function normalisePhone(to: string): string {
-  return to.replace(/[^\d]/g, '');
-}
-
-/**
- * Only `EC1xxx` and `HTTP_nnn` become metric labels; anything else collapses to
- * `OTHER`. The code comes from a vendor response: unbounded, it would grow a
- * Redis hash with no TTL and could break the scrape document.
- */
-export function errorCodeLabel(code: string): string {
-  return /^EC1\d{3}$/.test(code) || /^HTTP_\d{3}$/.test(code) ? code : 'OTHER';
 }
 
 /**

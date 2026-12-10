@@ -794,7 +794,12 @@ Required for providers (varies by implementation):
   `SMTP_USER` unless `SMTP_FROM` says otherwise. Resolution lives in
   `src/lib/providers/email/sendMailCore.ts`; the README table is the
   operator-facing version.
-- `SMS_PROVIDER` — `msg91` (default) or `pinnacle`. Unknown values throw at boot.
+- `SMS_PROVIDER` — `msg91` (default), `pinnacle` or `muzztech`. Unknown values throw at boot.
+- Muzztech (`SMS_PROVIDER=muzztech`, #214): Send API v1 only, templates in the registry
+  with `provider: "muzztech"`. `MUZZTECH_API_KEY` plus a sender (row `sender_id`, else
+  `MUZZTECH_SENDER_NAME`) are required, or the send fails permanently.
+  `MUZZTECH_BASE_URL` is optional. It answers 200 for an unknown template id and fails it
+  at delivery, so confirm with its delivery status, not NS's "ok".
 - `MSG91_AUTH_KEY` for SMS (MSG91 Flow API)
 - Pinnacle (`SMS_PROVIDER=pinnacle` only): `PINNACLE_API_KEY` and
   `PINNACLE_SENDER_ID` are required; the send fails **permanently** (no retries)
