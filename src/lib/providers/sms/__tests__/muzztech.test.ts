@@ -71,7 +71,7 @@ describe('sendMuzztechRendered', () => {
 
   it('uses MUZZTECH_BASE_URL when set', async () => {
     const fetchMock = mockFetch(OK);
-    await sendMuzztechRendered(args(), { ...ENV, MUZZTECH_BASE_URL: 'https://muzz.test' } as NodeJS.ProcessEnv);
+    await sendMuzztechRendered(args(), { ...ENV, MUZZTECH_BASE_URL: 'https://muzz.test/' } as NodeJS.ProcessEnv);
     expect(fetchMock.mock.calls[0]![0]).toBe('https://muzz.test/api/sms/send');
   });
 
@@ -113,6 +113,7 @@ describe('sendMuzztechRendered', () => {
     mockFetch({ success: false, message: 'Insufficient credits' });
     const result = await sendMuzztechRendered(args(), ENV);
     expect(result).toEqual({ ok: false, retryable: false, error: 'muzztech rejected the send: Insufficient credits' });
+    expect(incr).toHaveBeenCalledWith('ns_sms_provider_error_total', { provider: 'muzztech', code: 'OTHER' });
   });
 
   it('retries a non-JSON 200', async () => {

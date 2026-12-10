@@ -154,7 +154,7 @@ export function loadPinnacleConfig(env = process.env): PinnacleConfig | { error:
 }
 
 /** Pinnacle wants bare international digits (`918123456789`), never `+`. */
-function normalisePhone(to: string): string {
+export function normalisePhone(to: string): string {
   return to.replace(/[^\d]/g, '');
 }
 

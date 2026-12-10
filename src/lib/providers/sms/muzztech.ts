@@ -3,7 +3,7 @@ import { ProviderDefinition, ProviderSendResult, RenderedSendArgs } from '../../
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
 import { isTimeoutError, providerTimeoutMs } from '../http';
-import { errorCodeLabel } from './pinnacle';
+import { errorCodeLabel, normalisePhone } from './pinnacle';
 
 /**
  * Muzztech SMS provider (#214), Send API v1 only.
@@ -42,23 +42,22 @@ export async function sendMuzztechRendered(
     api_key: apiKey,
     sender_name: sender,
     // Muzztech left `+91…` numbers undelivered in testing; send digits only.
-    phone_number: to.replace(/[^\d]/g, ''),
+    phone_number: normalisePhone(to),
     template_id: providerTemplateId,
     message: rendered.text,
   });
 
-  let status: number;
   let payload: any;
   try {
-    const resp = await fetch(`${env.MUZZTECH_BASE_URL || DEFAULT_BASE_URL}/api/sms/send`, {
+    const baseUrl = (env.MUZZTECH_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '');
+    const resp = await fetch(`${baseUrl}/api/sms/send`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body: form.toString(),
       signal: AbortSignal.timeout(providerTimeoutMs(env)),
     });
-    status = resp.status;
     if (!resp.ok) {
-      return failed(`muzztech http ${status}`, isRetryableHttpStatus(status), `HTTP_${status}`);
+      return failed(`muzztech http ${resp.status}`, isRetryableHttpStatus(resp.status), `HTTP_${resp.status}`);
     }
     try {
       payload = await resp.json();
@@ -72,7 +71,7 @@ export async function sendMuzztechRendered(
 
   if (payload?.success !== true) {
     const message = typeof payload?.message === 'string' ? `: ${payload.message}` : '';
-    return failed(`muzztech rejected the send${message}`, false, `HTTP_${status}`);
+    return failed(`muzztech rejected the send${message}`, false, 'OTHER');
   }
   await send(true);
   const messageId = payload?.data?.messageid;
