@@ -5,11 +5,8 @@ export function normalisePhone(to: string): string {
   return to.replace(/[^\d]/g, '');
 }
 
-/**
- * Only `EC1xxx` and `HTTP_nnn` become metric labels; anything else collapses to
- * `OTHER`. The code comes from a vendor response: unbounded, it would grow a
- * Redis hash with no TTL and could break the scrape document.
- */
+// Only `EC1xxx` / `HTTP_nnn` become metric labels, else `OTHER`: vendor codes are
+// unbounded and would grow a Redis hash with no TTL or break the scrape.
 export function errorCodeLabel(code: string): string {
   return /^EC1\d{3}$/.test(code) || /^HTTP_\d{3}$/.test(code) ? code : 'OTHER';
 }

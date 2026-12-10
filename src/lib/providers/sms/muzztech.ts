@@ -5,14 +5,8 @@ import { isRetryableHttpStatus } from './http_status';
 import { isTimeoutError, providerTimeoutMs } from '../http';
 import { errorCodeLabel, normalisePhone } from './common';
 
-/**
- * Muzztech SMS provider (#214), Send API v1 only.
- *
- * Like Pinnacle, Muzztech renders nothing: NS sends the final text plus the DLT
- * template id. Templates live in the NS registry with `provider: 'muzztech'`.
- * Muzztech answers 200 for an unknown template id and fails it at delivery, so
- * "ok" here means submitted, not delivered.
- */
+// Muzztech SMS (#214), Send API v1 only: NS renders, Muzztech gets text + DLT template id.
+// It answers 200 for an unknown template id, so "ok" means submitted, not delivered.
 
 const DEFAULT_BASE_URL = 'https://connect.muzztech.com';
 
