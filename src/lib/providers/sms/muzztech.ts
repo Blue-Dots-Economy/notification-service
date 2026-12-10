@@ -3,7 +3,7 @@ import { ProviderDefinition, ProviderSendResult, RenderedSendArgs } from '../../
 import * as metrics from '../../metrics';
 import { isRetryableHttpStatus } from './http_status';
 import { isTimeoutError, providerTimeoutMs } from '../http';
-import { errorCodeLabel, normalisePhone } from './pinnacle';
+import { errorCodeLabel, normalisePhone } from './common';
 
 /**
  * Muzztech SMS provider (#214), Send API v1 only.
