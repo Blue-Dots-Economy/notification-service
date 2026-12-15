@@ -1,14 +1,13 @@
 import { ProviderDefinition } from '../../../types/provider';
 import { smsProvider as msg91Provider } from './msg91';
 import { pinnacleSmsProvider } from './pinnacle';
+import { muzztechSmsProvider } from './muzztech';
 
 /**
  * Which SMS vendor this deployment sends through, chosen by `SMS_PROVIDER`.
- *
- * One vendor per deployment is deliberately the *interim* model: routing a send
- * to a vendor per event or per priority is a real requirement (see the Pinnacle
- * design doc) but it needs a template catalogue NS does not own yet, so the
- * switch is deployment-wide until that lands.
+ * There is one vendor per channel per deployment: templates are registered per
+ * vendor (DLT ids), so another vendor's id would be meaningless. Known
+ * limitation: a send cannot be routed to a vendor per event or priority.
  *
  * Both definitions declare `name: 'sms'`, so the channel key, the rate-limit
  * key and every caller are identical whichever is selected.
@@ -16,14 +15,15 @@ import { pinnacleSmsProvider } from './pinnacle';
 const PROVIDERS: Record<string, ProviderDefinition> = {
   msg91: msg91Provider,
   pinnacle: pinnacleSmsProvider,
+  muzztech: muzztechSmsProvider,
 };
 
 export function selectSmsProvider(env = process.env): ProviderDefinition {
   const name = (env.SMS_PROVIDER || 'msg91').trim().toLowerCase();
   const provider = PROVIDERS[name];
   if (!provider) {
-    // Falling back silently would send through the wrong vendor — with the
-    // wrong sender id and DLT entity — so this fails loudly at boot instead.
+    // No fallback: another vendor would send with the wrong sender id and DLT
+    // entity, so boot fails instead.
     throw new Error(
       `Unknown SMS_PROVIDER '${name}'. Expected one of: ${Object.keys(PROVIDERS).join(', ')}`
     );
