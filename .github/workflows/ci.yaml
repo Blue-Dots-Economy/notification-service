@@ -73,6 +73,14 @@ jobs:
       - name: Build (tsc)
         run: pnpm run build
 
+      # openapi.json is generated from src/lib/utils/openapi.ts and committed; the
+      # API standard check lints the committed file, so it must match the code.
+      - name: OpenAPI spec drift check
+        run: |
+          pnpm spec:dump
+          git diff --exit-code openapi.json || {
+            echo "::error::openapi.json is stale. Run 'pnpm spec:dump' and commit the result."; exit 1; }
+
       # Redis is faked in-process (src/lib/__tests__/redis-fake.ts), so this step
       # needs nothing external.
       - name: Test

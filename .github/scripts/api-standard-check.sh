@@ -15,7 +15,7 @@ if ! git show "origin/${BASE_REF}:openapi.json" > "$work/base.json" 2>/dev/null;
   # committed by the PR that adopts the standard, so there is no base to compare
   # with. That PR's own spec is the baseline (existing routes adopt the standard
   # as they change); from then on the base branch's file is.
-  echo "api-standard: no openapi.json on ${BASE_REF}; using this branch's spec as the baseline"
+  echo "::warning::No openapi.json on ${BASE_REF}: the lint baseline is this branch's own spec, so no finding counts as new on this PR."
   cp openapi.json "$work/base.json"
 fi
 cp openapi.json "$work/head.json"

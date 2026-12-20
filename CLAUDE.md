@@ -991,7 +991,9 @@ signals-dpg's; change it there first) and `.claude/rules/api-design.md`. Code: `
   `error: "VALIDATION_ERROR"` and add `errors[]` (JSON Pointers). Success answers, including the
   200 duplicate replays, are unchanged.
 - **500s never carry the internal message** (it can name a host, SQL or a recipient): the body says
-  `Internal Server Error` / `INTERNAL_ERROR`; the error is logged with the request id.
+  `Internal Server Error` / `INTERNAL_ERROR`. The log line has the request id, method and route
+  and `safeErrorSummary(err)`: `describeDbError` for a database error, otherwise the error's name
+  and code. Never the message or stack.
 - **Request id.** `X-Request-Id` from the caller is kept when it is 1–128 chars of
   `[A-Za-z0-9._:-]`; anything else is replaced by a UUID, never echoed. It is echoed on every
   response, logged as `reqId`, and equals `request_id` in error bodies. It is read in
@@ -1120,7 +1122,8 @@ against the base branch's `openapi.json`, then runs oasdiff for breaking changes
 break goes in `.oasdiff-ignore.txt` with its reason). Logic: `.github/scripts/api-standard-check.sh`
 + `.mjs`, copied from signals-search with one adaptation: when the base branch has **no**
 `openapi.json` (the PR that first commits it, and promotion PRs until it reaches `develop`/`main`),
-the branch's own spec is the baseline, so that PR passes. The existing routes carry known
+the branch's own spec is the baseline (a `::warning::` says so), so that PR passes. `ci.yaml`
+runs `pnpm spec:dump` and fails if `openapi.json` then differs from the committed file. The existing routes carry known
 findings (non-`/v1` paths, camelCase provider fields, no `Idempotency-Key` on admin creates,
 JSON-not-merge-patch PATCH); they are baseline, adopted as the routes change.
 

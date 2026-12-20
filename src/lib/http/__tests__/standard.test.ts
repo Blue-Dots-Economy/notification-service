@@ -127,8 +127,31 @@ describe('error and not-found handlers', () => {
     const body = res.json();
     expect(body).toMatchObject({ status: 500, title: 'Internal Server Error', code: 'INTERNAL_ERROR', error: 'Internal Server Error', message: 'Internal Server Error' });
     for (const leak of ['ECONNREFUSED', '10.0.0.5', '+919999999999', 'select', 'stack', 'at ']) expect(res.body).not.toContain(leak);
-    // The detail goes to the log, against the request id.
-    expect(lines.some((l) => l.includes('ECONNREFUSED') && l.includes(body.request_id))).toBe(true);
+    // The log line names the request and the error type only: the message can carry
+    // a recipient, a variable value or SQL parameters, so it is never logged.
+    const line = lines.find((l) => l.includes('request failed'));
+    expect(line).toBeDefined();
+    expect(JSON.parse(line!)).toMatchObject({ reqId: body.request_id, method: 'GET', route: '/boom', err: { name: 'Error' } });
+    for (const leak of ['ECONNREFUSED', '10.0.0.5', '+919999999999', 'select', '"stack"', 'standard.test']) expect(lines.join('')).not.toContain(leak);
+  });
+
+  it('a database error logs only the describeDbError summary, never the query or its params', async () => {
+    const lines: string[] = [];
+    const app = build(lines);
+    app.get('/db', async () => {
+      const err = Object.assign(new Error('Failed query: insert into deliveries values ($1) params: +918888888888'), {
+        name: 'DrizzleQueryError',
+        query: 'insert into deliveries values ($1)',
+        params: ['+918888888888'],
+        cause: Object.assign(new Error('terminating connection due to administrator command'), { code: '57P01' }),
+      });
+      throw err;
+    });
+    const res = await app.inject({ method: 'GET', url: '/db' });
+    expect(res.statusCode).toBe(500);
+    const line = lines.find((l) => l.includes('request failed'));
+    expect(JSON.parse(line!)).toMatchObject({ route: '/db', err: { name: 'DrizzleQueryError', db: '[57P01] terminating connection due to administrator command' } });
+    for (const leak of ['+918888888888', 'insert into', '"stack"']) expect(lines.join('')).not.toContain(leak);
   });
 
   it('an unknown route is 404 problem+json carrying error and message', async () => {

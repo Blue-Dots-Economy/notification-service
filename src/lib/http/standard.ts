@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
 import type { FastifyError, FastifyInstance, FastifyServerOptions } from 'fastify';
 import { sendProblem } from './problem';
+import { describeDbError, isDbError } from '../db/errors';
 
 /** A caller's X-Request-Id is kept only if it is short and from this charset. */
 const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -28,6 +29,18 @@ export const LOG_REDACT_PATHS = [
   'recipients',
   '*.recipients',
 ];
+
+/**
+ * A log-safe description of an unhandled error: `describeDbError` for a database
+ * error (Postgres code and driver message, never the query or its params);
+ * otherwise the name and code only, never the message or stack.
+ */
+export function safeErrorSummary(err: unknown): { name: string; code?: string; db?: string } {
+  const e = (err ?? {}) as { name?: unknown; code?: unknown };
+  const name = typeof e.name === 'string' ? e.name : 'Error';
+  if (isDbError(err)) return { name, db: describeDbError(err) };
+  return { name, ...(typeof e.code === 'string' ? { code: e.code } : {}) };
+}
 
 /** The caller's X-Request-Id when it is safe to echo, else a fresh UUID. */
 export function requestIdFrom(header: unknown): string {
@@ -74,8 +87,13 @@ export function registerApiStandard(app: FastifyInstance): void {
     const status = typeof err.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
     const title = STATUS_CODES[status] ?? 'Error';
     if (status >= 500) {
-      // The body never carries the internal message: it can name hosts, SQL or a recipient.
-      req.log.error({ err }, 'request failed');
+      // Neither the body nor the log carries the error's message or stack: a
+      // provider or driver message can hold a recipient, a variable value or SQL
+      // parameters. The log names the request and the error type only.
+      req.log.error(
+        { method: req.method, route: req.routeOptions?.url ?? req.url.split('?')[0], err: safeErrorSummary(err) },
+        'request failed',
+      );
       return sendProblem(reply, status, { error: title, code: 'INTERNAL_ERROR', extra: { statusCode: status } });
     }
     return sendProblem(reply, status, {
