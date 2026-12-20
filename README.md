@@ -23,6 +23,7 @@ src/
 ├─ server.ts                 # API startup and worker spawn
 ├─ routes/
 │  ├─ docs.ts                # Scalar docs and OpenAPI JSON
+│  ├─ health.ts              # /health/live and /health/ready
 │  ├─ metrics.ts             # Queue metrics route
 │  ├─ notify.ts              # Notification enqueue route
 │  ├─ providers.ts           # Provider discovery routes
@@ -30,6 +31,7 @@ src/
 ├─ lib/
 │  ├─ queue.ts               # Redis queues, retries, DLQ helpers
 │  ├─ worker.ts              # Background job processor
+│  ├─ http/                  # problem+json errors, request id, trace, log redaction
 │  ├─ utils/
 │  │  ├─ openapi.ts          # OpenAPI document builder
 │  │  └─ provider-docs.ts    # Provider payload/schema serialization
@@ -201,12 +203,14 @@ GET /openapi.json
 
 ## Endpoint Summary
 
-Every endpoint below except `GET /metrics`, `GET /` and `GET /openapi.json` requires
-authentication (a bearer token or HMAC v2 headers; see [Authentication](#authentication)).
+Every endpoint below except `GET /metrics`, `GET /health/live`, `GET /health/ready`,
+`GET /` and `GET /openapi.json` requires authentication (a bearer token or HMAC v2 headers; see [Authentication](#authentication)).
 
 ```text
 GET  /                    # Scalar API reference HTML
 GET  /openapi.json        # OpenAPI document
+GET  /health/live         # Liveness probe (no dependency checks)
+GET  /health/ready        # Readiness probe: Postgres and Redis (503 when either is down)
 POST /notify              # Enqueue a notification (legacy)
 POST /v1/notify           # Send API v1: policy-routed or template-key send
 GET  /providers           # List providers and complete payload examples
@@ -216,6 +220,43 @@ POST /failed/retry        # Requeue jobs from the DLQ
 ```
 
 The admin API under `/v1/admin/` is listed in [Admin API](#admin-api).
+
+### Errors, request id and health
+
+The service follows the shared Blue Dots API standard (`docs/standards/api-standard.md`).
+
+- **Errors** are `application/problem+json` (RFC 9457): `type`, `title`, `status`,
+  `detail`, `code` (upper-case machine code) and `request_id`, plus every field the
+  route sent before. `error` keeps its earlier value, so a client that matches on
+  `error` (for example `"Insufficient scope"` or `"duplicate-fallback"`) keeps
+  working; `message` is always present. Validation failures add `errors[]`, each
+  with a JSON Pointer into the request body.
+
+  ```json
+  {
+    "type": "https://docs.bluedotseconomy.org/errors/insufficient-scope",
+    "title": "Forbidden",
+    "status": 403,
+    "detail": "Insufficient scope",
+    "code": "INSUFFICIENT_SCOPE",
+    "request_id": "6f1c…",
+    "error": "Insufficient scope",
+    "message": "Insufficient scope",
+    "required": "templates:admin"
+  }
+  ```
+
+- **`X-Request-Id`**: send your own (1–128 characters of `A-Z a-z 0-9 . _ : -`) or
+  one is generated; it comes back on every response and in `request_id`. A longer
+  or otherwise unsafe value is replaced, not echoed. A W3C `traceparent` adds its
+  trace id to the service's logs.
+- **Health**: `GET /health/live` answers `{"status":"ok","checks":{}}`;
+  `GET /health/ready` checks Postgres and Redis (2 s cap each) and answers `200`
+  with `{"status":"ok","checks":{"postgres":"ok","redis":"ok"}}`, or `503` with
+  `"status":"down"` and the failed check marked `"down"`.
+- **`openapi.json`** in the repo root is the generated OpenAPI document. Run
+  `pnpm spec:dump` after changing a route and commit the result; the `API standard`
+  check lints it on every pull request.
 
 ## Admin API
 
@@ -900,7 +941,8 @@ Manual retry resets the job attempt count to `0` and moves the job from
 `queue:dlq` back into the selected queue.
 
 When `job_id` is provided and the job is not present in `queue:dlq`, the API
-returns `404`. When retrying a batch, malformed DLQ entries are counted as
+returns `404` (`error: "job_not_found"`, with the counts below beside the problem
+fields). When retrying a batch, malformed DLQ entries are counted as
 `skipped`. Each replay is counted on the job, and a job that has already been
 replayed 3 times is left in the DLQ and listed in `refused`; the rest of the
 batch still proceeds.

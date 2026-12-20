@@ -4,6 +4,7 @@ import { bearerConfig, verifyBearer } from '../lib/auth/bearer';
 import { canonicalString, macMatches, MAX_SKEW_SECONDS, NONCE_TTL_SECONDS, parseSignature } from '../lib/auth/hmac';
 import type { Principal, Scope } from '../lib/auth/principal';
 import { getKey } from '../lib/auth/secrets';
+import { sendProblem } from '../lib/http/problem';
 import '../types/fastify-auth';
 
 export interface AuthOptions {
@@ -66,7 +67,9 @@ function reject(req: FastifyRequest, reply: FastifyReply, credential: Credential
   const entry = { status, error: body.error, credential };
   if (status >= 500) req.log.error(entry, 'auth rejected');
   else req.log.warn(entry, 'auth rejected');
-  return reply.code(status).send(body);
+  // `error` keeps its text (callers match on it); `code` is derived from it.
+  const { error, ...extra } = body;
+  return sendProblem(reply, status, { error, extra });
 }
 
 /**

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyBody } from '../../lib/http/__tests__/legacy-body';
 const auth = vi.hoisted(() => ({
   authenticate: vi.fn((_opts: unknown) => async (req: any) => {
     req.principal = { kind: 'hmac', id: 'test-key', scopes: new Set(['notify:send', 'templates:admin']) };
@@ -23,6 +24,7 @@ vi.mock('../../lib/dedupe', () => dd);
 const Fastify = (await import('fastify')).default;
 const { v1NotifyRoutes } = await import('../v1-notify');
 const { SendError, StoreUnavailable } = await import('../../lib/send/errors');
+const { registerApiStandard } = await import('../../lib/http/standard');
 
 const delivery = (channel: string, contentRefs: unknown[] = []) => ({ channel, contentRefs, to: channel === 'email' ? 'a@b.co' : '+919999999999', templateKey: `k_${channel}`, provider: 'msg91', providerTemplateId: 'f', rendered: { mode: 'provider', channel, providerTemplateId: 'f', variables: { name: 'A' } }, dlt: { senderId: null, dltEntityId: null, dltHeaderId: null, dltTagId: null } });
 
@@ -83,6 +85,33 @@ describe('POST /v1/notify', () => {
     expect(idem.releaseIdempotency).toHaveBeenCalled();
   });
 
+  it('an unexpected throw is a 500 problem with no internal message, stack or recipient', async () => {
+    plan.planSend.mockRejectedValue(new Error('provider socket hang up sending to +919999999999 at 10.0.0.5'));
+    const a = Fastify({ logger: false });
+    registerApiStandard(a);
+    await a.register(v1NotifyRoutes);
+    const res = await a.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { 'x-ns-key': 'signals' } });
+    expect(res.statusCode).toBe(500);
+    expect(res.headers['content-type']).toMatch(/^application\/problem\+json/);
+    expect(res.json()).toMatchObject({ status: 500, error: 'Internal Server Error', message: 'Internal Server Error', code: 'INTERNAL_ERROR' });
+    for (const leak of ['+919999999999', 'a@b.co', '10.0.0.5', 'hang up', 'stack']) expect(res.body).not.toContain(leak);
+  });
+
+  it('every error answer is problem+json and keeps error and message', async () => {
+    idem.claimIdempotency.mockResolvedValue({ status: 'in_progress' });
+    const res = await post({ ...body, idempotency_key: 'k' });
+    expect(res.statusCode).toBe(409);
+    expect(res.headers['content-type']).toMatch(/^application\/problem\+json/);
+    expect(res.json()).toMatchObject({ status: 409, error: 'idempotency_in_progress', message: 'idempotency_in_progress', code: 'IDEMPOTENCY_IN_PROGRESS' });
+    plan.planSend.mockRejectedValue(new SendError('missing_variable', 'missing variable: name', { variable: 'name' }));
+    idem.claimIdempotency.mockResolvedValue({ status: 'fresh' });
+    expect((await post(body)).json()).toMatchObject({ status: 422, error: 'missing_variable', message: 'missing variable: name', kind: 'caller', details: { variable: 'name' } });
+    const bad = await post({ to: {} });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ status: 400, error: 'VALIDATION_ERROR', message: 'Request validation failed' });
+    expect(Array.isArray(bad.json().errors)).toBe(true);
+  });
+
   it('maps planning errors to 422 with their kind', async () => {
     plan.planSend.mockRejectedValue(new SendError('missing_variable', 'missing variable: name', { variable: 'name' }));
     const res = await post(body);
@@ -107,7 +136,7 @@ describe('POST /v1/notify', () => {
     idem.claimIdempotency.mockResolvedValueOnce({ status: 'priority_mismatch' });
     const res = await post({ ...body, priority: 'urgent', idempotency_key: 'k' });
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toEqual({ error: 'idempotency_key_priority_mismatch' });
+    expect(legacyBody(res.json())).toEqual({ error: 'idempotency_key_priority_mismatch' });
     expect(plan.planSend).not.toHaveBeenCalled();
     expect(idem.releaseIdempotency).not.toHaveBeenCalled();
   });
@@ -117,7 +146,7 @@ describe('POST /v1/notify', () => {
     idem.claimIdempotency.mockRejectedValueOnce(new Error(raw));
     const res = await post({ ...body, idempotency_key: 'k' });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'idempotency_store_unavailable' });
+    expect(legacyBody(res.json())).toEqual({ error: 'idempotency_store_unavailable' });
     expect(res.body).not.toContain('secret');
     expect(plan.planSend).not.toHaveBeenCalled();
     expect(idem.releaseIdempotency).not.toHaveBeenCalled();
@@ -127,7 +156,7 @@ describe('POST /v1/notify', () => {
     dd.dedupe.mockRejectedValueOnce(new Error('connect ECONNREFUSED redis://:secret@redis:6379'));
     const res = await post(body);
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'idempotency_store_unavailable' });
+    expect(legacyBody(res.json())).toEqual({ error: 'idempotency_store_unavailable' });
     expect(res.body).not.toContain('secret');
     expect(plan.planSend).not.toHaveBeenCalled();
     expect(dd.releaseDedupe).not.toHaveBeenCalled();
@@ -137,7 +166,7 @@ describe('POST /v1/notify', () => {
     dd.dedupe.mockResolvedValueOnce(false);
     const res = await post(body);
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toEqual({ error: 'duplicate-fallback' });
+    expect(legacyBody(res.json())).toEqual({ error: 'duplicate-fallback' });
   });
 
   it('503 when NS_NETWORK is unset; 400 for an invalid deadline', async () => {
@@ -243,7 +272,7 @@ describe('POST /v1/notify', () => {
     plan.planSend.mockRejectedValue(new StoreUnavailable());
     const res = await post({ ...body, priority: 'urgent', idempotency_key: 'k' });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'template store unavailable' });
+    expect(legacyBody(res.json())).toEqual({ error: 'template store unavailable' });
     expect(idem.releaseIdempotency).toHaveBeenCalledTimes(1);
     expect(queue.pushManyToPriority).not.toHaveBeenCalled();
     plan.planSend.mockRejectedValue(new StoreUnavailable());

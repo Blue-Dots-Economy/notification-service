@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { FastifyInstance } from 'fastify';
+import { sendProblem, sendValidationProblem, zodFieldErrors } from '../lib/http/problem';
 import { z } from 'zod';
 import { dedupe, releaseDedupe } from '../lib/dedupe';
 import { buildDedupeKey } from '../lib/dedupe_key';
@@ -41,23 +42,27 @@ export async function notifyRoutes(app: FastifyInstance) {
     bodyLimit: notifyBodyLimitBytes(),
     handler: async (req, reply) => {
       const parsed = NotifySchema.safeParse(req.body);
-      if (!parsed.success)
-        return reply.code(400).send(z.formatError(parsed.error));
+      if (!parsed.success) return sendValidationProblem(reply, parsed.error);
 
       const body = parsed.data;
       const provider = providers[body.channel];
       if (!provider)
-        return reply.code(400).send({ error: 'Unknown provider channel' });
+        return sendProblem(reply, 400, { error: 'Unknown provider channel' });
       // Strict allowlist unless the provider allows raw ids (SMS).
       if (
         !provider.allowRawTemplateId &&
         typeof provider.templates[body.template_id] !== 'string'
       )
-        return reply.code(400).send({ error: 'Unknown template for provider' });
+        return sendProblem(reply, 400, { error: 'Unknown template for provider' });
 
       const v = provider.schema.safeParse(body.variables);
       if (!v.success)
-        return reply.code(400).send({ error: z.formatError(v.error) });
+        return sendProblem(reply, 400, {
+          error: z.formatError(v.error),
+          code: 'INVALID_VARIABLES',
+          message: 'Variables failed validation for the provider',
+          errors: zodFieldErrors(v.error).map((e) => ({ ...e, pointer: `/variables${e.pointer}` })),
+        });
 
       const job_id = randomUUID();
       const priority = body.priority ?? 'other';
@@ -74,7 +79,11 @@ export async function notifyRoutes(app: FastifyInstance) {
         );
         return explicit
           ? reply.send({ job_id, enqueued: false, reason: 'duplicate' })
-          : reply.code(409).send({ job_id, enqueued: false, reason: 'duplicate-fallback' });
+          : sendProblem(reply, 409, {
+              error: 'duplicate-fallback',
+              message: 'A matching send was accepted moments ago; this one was dropped',
+              extra: { job_id, enqueued: false, reason: 'duplicate-fallback' },
+            });
       }
 
       const job = {
@@ -115,7 +124,7 @@ export async function notifyRoutes(app: FastifyInstance) {
         await releaseDedupe(key).catch((e) =>
           req.log.error({ err: (e as Error)?.message ?? String(e), job_id }, 'dedupe release failed'),
         );
-        return reply.code(503).send({ error: 'audit store unavailable', enqueued: false });
+        return sendProblem(reply, 503, { error: 'audit store unavailable', extra: { enqueued: false } });
       }
       try {
         await queue.pushOther(job);

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyBody } from '../../lib/http/__tests__/legacy-body';
 
 // Route scopes are pinned in src/__tests__/route-scopes.test.ts.
 vi.mock('../../plugins/auth', () => ({
@@ -113,7 +114,7 @@ describe('admin template routes', () => {
     await app.ready();
     const res = await app.inject({ method: 'POST', url: `/v1/admin/templates/${ID}/publish`, headers: admin });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'database_unavailable' });
+    expect(legacyBody(res.json())).toEqual({ error: 'database_unavailable' });
     expect(res.body).not.toContain('SECRET');
     const logged = lines.join('\n');
     expect(logged).toContain('[57P01] connection terminated');

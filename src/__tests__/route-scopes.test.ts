@@ -48,7 +48,7 @@ function expected(method: string, url: string): unknown {
 describe('route scope table', () => {
   it('registers the routes the table lists', () => {
     const keys = seen.map((r) => `${r.method} ${r.url}`);
-    for (const k of ['POST /notify', 'POST /v1/notify', 'POST /failed/retry', 'GET /providers', 'GET /providers/:name', 'GET /metrics/queue', 'GET /metrics', 'GET /v1/admin/templates', 'GET /v1/admin/policies', 'GET /v1/admin/export']) {
+    for (const k of ['POST /notify', 'POST /v1/notify', 'POST /failed/retry', 'GET /providers', 'GET /providers/:name', 'GET /metrics/queue', 'GET /metrics', 'GET /health/live', 'GET /health/ready', 'GET /v1/admin/templates', 'GET /v1/admin/policies', 'GET /v1/admin/export']) {
       expect(keys).toContain(k);
     }
   });
@@ -59,8 +59,11 @@ describe('route scope table', () => {
     }
   });
 
-  it('GET /metrics is the only route without a preHandler', () => {
-    expect(seen.filter((r) => !r.hasPreHandler).map((r) => `${r.method} ${r.url}`)).toEqual(['GET /metrics']);
+  // Unauthenticated ("none"): the content-free scrape and the two health probes.
+  it('only GET /metrics and the health probes have no preHandler', () => {
+    expect(seen.filter((r) => !r.hasPreHandler).map((r) => `${r.method} ${r.url}`).sort()).toEqual(
+      ['GET /health/live', 'GET /health/ready', 'GET /metrics'],
+    );
   });
 
   it('docs routes are not registered unless NS_DOCS_ENABLED=true', () => {
