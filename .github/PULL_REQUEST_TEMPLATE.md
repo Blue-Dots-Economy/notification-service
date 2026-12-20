@@ -22,6 +22,19 @@ If this PR has NO user-facing changes, add the `no-release-notes` label instead.
 
 <!-- Write `None.` if nothing applies. -->
 
+## Table change
+
+<!-- Required when the PR touches schema or migration files (Signals-DPG docs/standards/table-standard.md, sign-off gate).
+Otherwise delete this section. If CI asks for it but no table changes, write `No table change: <reason>`. -->
+
+ER diagram:
+
+```mermaid
+erDiagram
+```
+
+Data-model note: class, owner service, personal-data class per column, retention rule, why no existing table fits.
+
 ## Checklist
 
 - [ ] Updated `README.md` / `CLAUDE.md` if setup or behavior changed (else add the `no-doc-update` label)
