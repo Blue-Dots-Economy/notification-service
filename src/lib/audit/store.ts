@@ -167,6 +167,8 @@ export async function upsertAttempt(rec: AcceptedRecord, u: AttemptUpdate): Prom
         status_rank         = EXCLUDED.status_rank,
         provider_message_id = COALESCE(EXCLUDED.provider_message_id, delivery_attempt.provider_message_id),
         error               = EXCLUDED.error,
+        -- No writer moves a row back below rank 2 (a re-queue resets the rank only in
+        -- recovery, on open rows); one that did would reopen it without its job.
         job                 = CASE WHEN EXCLUDED.status_rank >= ${sql.raw(String(ATTEMPT_RANK.sent))} THEN NULL ELSE delivery_attempt.job END,
         dispatched_at       = COALESCE(EXCLUDED.dispatched_at, delivery_attempt.dispatched_at),
         completed_at        = EXCLUDED.completed_at,

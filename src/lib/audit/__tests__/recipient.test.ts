@@ -92,15 +92,33 @@ describe('scrubRecipientText', () => {
   });
 });
 
+describe('maskRecipients — nested shapes match the sweep selection', () => {
+  it('masks a plain object inside an array', () => {
+    expect(maskRecipients([{ email: 'a@x.in' }, '+919812345678'])).toEqual([
+      { email: maskRecipient('a@x.in') },
+      maskRecipient('+919812345678'),
+    ]);
+  });
+
+  it('masks an array inside an object', () => {
+    expect(maskRecipients({ email: ['a@x.in', 'b@x.in'] })).toEqual({ email: [maskRecipient('a@x.in'), maskRecipient('b@x.in')] });
+  });
+
+  it('is idempotent on both', () => {
+    for (const to of [[{ email: 'a@x.in' }], { email: ['a@x.in'] }]) {
+      const once = maskRecipients(to);
+      expect(maskRecipients(once)).toEqual(once);
+    }
+  });
+});
+
 describe('recipientHashKey', () => {
   it('refuses a missing or short key without echoing it', () => {
     expect(() => recipientHashKey({})).toThrow(/NS_RECIPIENT_HASH_KEY/);
     expect(() => recipientHashKey({ NS_RECIPIENT_HASH_KEY: 's'.repeat(31) })).toThrow(/at least 32/);
-    try {
-      recipientHashKey({ NS_RECIPIENT_HASH_KEY: 'secret-value-short' });
-    } catch (err) {
-      expect((err as Error).message).not.toContain('secret-value-short');
-    }
+    const short = { NS_RECIPIENT_HASH_KEY: 'secret-value-short' };
+    expect(() => recipientHashKey(short)).toThrow(/at least 32/);
+    expect(() => recipientHashKey(short)).not.toThrow(/secret-value-short/);
     expect(recipientHashKey({ NS_RECIPIENT_HASH_KEY: 's'.repeat(32) })).toBe('s'.repeat(32));
   });
 });

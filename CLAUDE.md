@@ -35,7 +35,7 @@ This is a **Fastify notification service** that queues and asynchronously proces
 1. **API Server** (`src/server.ts`) — Listens on `SERVER_PORT` (default 3000)
    - Registers routes from `src/routes/`
    - Boot order: `loadSecrets` → migrations (advisory lock) → audit retention → partition maintenance →
-     `recoverLostJobs` → listen → fork worker. Nothing may touch a table before its migration
+     `recoverLostJobs` → recipient scrub (not awaited) → listen → fork worker. Nothing may touch a table before its migration
      lands, and recovery runs before the worker drains so recovered jobs join the queue in order.
      A failed migration or invalid config exits non-zero; a failed **boot recovery does not** — it
      is logged and the periodic sweep (every 5 minutes) retries. Config validation
@@ -228,8 +228,20 @@ full recipient once the send ends:
   `PARTITION_MAINTENANCE_INTERVAL_MS`. Masks any `payload.to` still holding a plain address (rows
   from before masking, or from an older pod during rollout) and drops the job copy of any attempt at
   rank ≥ 2 (a failed best-effort stamp), scrubbing its error with that job's recipients. Keyset
-  batches of 500, one transaction each with `SET LOCAL statement_timeout = '60s'` and `FOR UPDATE
-  SKIP LOCKED`; idempotent; a failure is logged via `describeDbError` and never fails boot.
+  batches of 500 in primary-key order `(id, created_at)`, so a batch walks the partitions' PK
+  indexes (Merge Append) and stops at its LIMIT; a `created_at` order would seq-scan and sort every
+  partition per batch. One transaction per batch with `SET LOCAL statement_timeout = '60s'` and
+  `FOR UPDATE SKIP LOCKED`; idempotent; a failure is logged via `describeDbError` and never fails boot.
+  The selection (`UNMASKED_TO`) and `maskRecipients` must rewrite exactly the same shapes, or a row
+  is re-selected forever: change them together.
+- **Done key `ns:recipient-scrub:done`** (Redis, no TTL). Set when a full pass changes 0 rows **and**
+  started at least one `PARTITION_MAINTENANCE_INTERVAL_MS` after this process booted (so no pod on a
+  pre-masking build can still be writing); while it exists every sweep returns at once. Not a
+  `created_at` high-water mark: DLQ replay and retry rows reuse their event's old `created_at`.
+  **To force a re-run, `DEL ns:recipient-scrub:done`**; deleting it is always safe (it costs one
+  more pass, which skips clean rows). A Redis without its data simply sweeps again.
+- Lost `queued` rows (Recovery's known gap) never close, so they keep the job copy, and its full
+  recipient, until retention drops their partition.
 - Not masked: variable values of non-redacted sends (a template may carry an address as a
   variable), a legacy `body`, and caller-chosen `correlation_id` / `idempotency_key` text.
 
@@ -898,7 +910,7 @@ was fixed (#46).
 
 ## Testing Notes
 
-vitest 4, 919 unit tests across 60 files, plus 165 integration tests across 18 files. The unit suite runs in about a second because Redis
+vitest 4, 922 unit tests across 60 files, plus 172 integration tests across 18 files. The unit suite runs in about a second because Redis
 is a **fake** and Postgres is mocked, not containers.
 
 **Provider tests must mock `src/lib/metrics.ts`.** It imports `./redis`, which opens a real

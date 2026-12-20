@@ -68,21 +68,30 @@ function maskOne(v: unknown): unknown {
   return v;
 }
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** An object's string/number values, and those inside an array value, are masked. */
+function maskObject(o: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(o).map(([k, v]) => [k, Array.isArray(v) ? v.map(maskOne) : maskOne(v)]),
+  );
+}
+
 /**
  * Masks an event payload's `to` keeping its outer shape: v1 `{email?, phone?}`
  * maps each value, a legacy string becomes one masked object, an array maps
  * each element. Already-masked values pass through unchanged, so running this
- * twice never hashes a hash.
+ * twice never hashes a hash. What it rewrites is exactly what the sweep's
+ * `UNMASKED_TO` selects (`scrub.ts`): change the two together.
  */
 export function maskRecipients(to: unknown): unknown {
   if (to === null || to === undefined) return to;
   if (isMaskedRecipient(to)) return to;
-  if (Array.isArray(to)) return to.map((v) => (isMaskedRecipient(v) ? v : maskOne(v)));
-  if (typeof to === 'object') {
-    return Object.fromEntries(
-      Object.entries(to as Record<string, unknown>).map(([k, v]) => [k, isMaskedRecipient(v) ? v : maskOne(v)]),
-    );
+  if (Array.isArray(to)) {
+    return to.map((v) => (isMaskedRecipient(v) ? v : isPlainObject(v) ? maskObject(v) : maskOne(v)));
   }
+  if (isPlainObject(to)) return maskObject(to);
   return maskOne(to);
 }
 
