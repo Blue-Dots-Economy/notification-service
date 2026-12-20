@@ -1,0 +1,4 @@
+# Table changes need tech lead or architect sign-off
+# (Signals-DPG docs/standards/table-standard.md, sign-off gate).
+drizzle/ @AniketSaki @maheshkumargangula
+src/lib/db/schema.ts @AniketSaki @maheshkumargangula

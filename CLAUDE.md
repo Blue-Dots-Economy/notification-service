@@ -100,6 +100,8 @@ returned the raw millisecond difference despite its name, so a 30-second retry r
 
 ### Persistence
 
+**Table changes** follow the shared table standard for every Blue Dots DPG ([table-standard.md](https://github.com/Blue-Dots-Economy/signals-dpg/blob/feature/docs/standards/table-standard.md)). A PR that touches `drizzle/` or `src/lib/db/schema.ts` fills the `## Table change` section of its description (ER diagram and data-model note) and needs a code-owner approval; the `table-change-gate` workflow fails it otherwise (`No table change: <reason>` when nothing changes). The delivery ledgers stay insert-only.
+
 Postgres is the record of every send; Redis is only the dispatch queue. Code: `src/lib/db/`
 (client, `migrate.ts`, `maintenance.ts`, `schema.ts`, `partitioned.ts`) and `src/lib/audit/`
 (`store.ts`, `stamp.ts`, `status.ts`, `redact.ts`, `recover.ts`).
