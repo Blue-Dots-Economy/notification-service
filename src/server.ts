@@ -2,7 +2,8 @@ import app from './app.js';
 import { loadSecrets } from './lib/auth/secrets.js';
 import { spawnWorker } from './lib/worker.js';
 import { runMigrations } from './lib/db/migrate.js';
-import { startPartitionMaintenance } from './lib/db/maintenance.js';
+import { maintenanceIntervalMs, startPartitionMaintenance } from './lib/db/maintenance.js';
+import { scrubEndedRecordsSafely } from './lib/audit/scrub.js';
 import { recoverAtBoot, recoverLostJobs } from './lib/audit/recover.js';
 import { validateBootConfig } from './lib/boot-config.js';
 import { describeDbError } from './lib/db/errors.js';
@@ -29,6 +30,10 @@ async function main() {
   // Before the worker starts draining, so recovered jobs join the queue in order.
   // Not fatal: the periodic sweep below retries within 5 minutes.
   await recoverAtBoot();
+  // After recovery, which reads the job copies of open attempts. Not awaited:
+  // the first run after deploy can be long, and nothing waits on it.
+  void scrubEndedRecordsSafely();
+  setInterval(() => void scrubEndedRecordsSafely(), maintenanceIntervalMs()).unref();
   // Non-fatal: a seeding problem must never keep NS from sending.
   await seedBuiltinTemplates()
     .then((outcome) => console.log(`Built-in templates: ${outcome}`))

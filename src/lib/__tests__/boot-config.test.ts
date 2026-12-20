@@ -10,9 +10,20 @@ vi.mock('../providers', () => ({
 
 const { validateBootConfig } = await import('../boot-config');
 
+const KEY = { NS_RECIPIENT_HASH_KEY: 'k'.repeat(32) };
+
 describe('validateBootConfig (API boot, before listen)', () => {
   it('accepts defaults', () => {
-    expect(() => validateBootConfig({})).not.toThrow();
+    expect(() => validateBootConfig({ ...KEY })).not.toThrow();
+  });
+
+  it.each([
+    ['missing', {}],
+    ['empty', { NS_RECIPIENT_HASH_KEY: '' }],
+    ['shorter than 32 characters', { NS_RECIPIENT_HASH_KEY: 's3cr3t-but-short' }],
+  ])('throws naming NS_RECIPIENT_HASH_KEY when it is %s, never echoing it', (_label, env) => {
+    expect(() => validateBootConfig(env)).toThrow('NS_RECIPIENT_HASH_KEY');
+    expect(() => validateBootConfig(env)).not.toThrow('s3cr3t');
   });
 
   it.each([
@@ -28,6 +39,6 @@ describe('validateBootConfig (API boot, before listen)', () => {
     ['NS_AUDIT_RETENTION_DAYS', '7'],
     ['NS_AUDIT_RETENTION_DAYS', 'ninety'],
   ])('throws naming %s on a bad value', (key, value) => {
-    expect(() => validateBootConfig({ [key]: value })).toThrow(key);
+    expect(() => validateBootConfig({ ...KEY, [key]: value })).toThrow(key);
   });
 });

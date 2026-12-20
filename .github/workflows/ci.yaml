@@ -105,6 +105,7 @@ jobs:
           DATABASE_NAME: notification
           DATABASE_USER: notification
           DATABASE_PASSWORD: notification
+          NS_RECIPIENT_HASH_KEY: ci-recipient-hash-key-not-a-secret-0123456789
 
   # ── PR-path image smoke build (#756) ───────────────────────────────────────
   # Restores the review-time Dockerfile check that notification-image-build.yaml

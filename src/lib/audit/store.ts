@@ -4,6 +4,7 @@ import type { ContentRef } from '../content/types';
 import { getDb } from '../db/client';
 import type { AttemptStatus, DeliveryMode } from '../db/partitioned';
 import { ATTEMPT_RANK, eventStatusFor } from './status';
+import { scrubRecipientText } from './recipient';
 
 export interface AuditIds {
   eventId: string;
@@ -64,9 +65,14 @@ export interface AcceptedRecord {
   traceId?: string;
   /** Redacted request payload. Redacted sends: variable names only, never values. */
   payload: Record<string, unknown>;
-  /** The queued job, kept only when recoverable (not redacted). */
+  /**
+   * The queued job, kept only when recoverable (not redacted). It holds the full
+   * recipient, so it is stored only while the attempt is open (rank < 2).
+   */
   job?: Record<string, unknown>;
   recoverable: boolean;
+  /** The job's recipient strings; replaced by their display form in stored errors. */
+  recipients?: string[];
 }
 
 export interface AttemptUpdate {
@@ -137,6 +143,10 @@ export async function recordAcceptedMany(records: AcceptedRecord[]): Promise<voi
 export async function upsertAttempt(rec: AcceptedRecord, u: AttemptUpdate): Promise<void> {
   const rank = ATTEMPT_RANK[u.status];
   const terminal = rank >= ATTEMPT_RANK.delivered;
+  // From `sent` on no path re-sends the attempt, so the job copy (and the full
+  // recipient in it) is dropped; the error never stores a recipient either.
+  const keepJob = rank < ATTEMPT_RANK.sent;
+  const error = u.error === undefined ? undefined : scrubRecipientText(u.error, rec.recipients ?? []);
   await getDb().transaction(async (tx) => {
     await tx.execute(insertEvent(rec, 'accepted'));
     await tx.execute(sql`
@@ -147,8 +157,8 @@ export async function upsertAttempt(rec: AcceptedRecord, u: AttemptUpdate): Prom
       VALUES
         (${rec.ids.attemptId}, ${rec.ids.createdAt}, ${rec.ids.eventId}, ${rec.channel},
          ${rec.templateId}, ${u.attemptNo}, ${u.status}, ${rank}, ${rec.recoverable},
-         ${rec.job ? JSON.stringify(rec.job) : null}::jsonb,
-         ${u.providerMessageId ?? null}, ${capError(u.error)},
+         ${keepJob && rec.job ? JSON.stringify(rec.job) : null}::jsonb,
+         ${u.providerMessageId ?? null}, ${capError(error)},
          ${u.status === 'dispatching' ? sql`now()` : null},
          ${terminal ? sql`now()` : null})
       ON CONFLICT (id, created_at) DO UPDATE SET
@@ -157,6 +167,7 @@ export async function upsertAttempt(rec: AcceptedRecord, u: AttemptUpdate): Prom
         status_rank         = EXCLUDED.status_rank,
         provider_message_id = COALESCE(EXCLUDED.provider_message_id, delivery_attempt.provider_message_id),
         error               = EXCLUDED.error,
+        job                 = CASE WHEN EXCLUDED.status_rank >= ${sql.raw(String(ATTEMPT_RANK.sent))} THEN NULL ELSE delivery_attempt.job END,
         dispatched_at       = COALESCE(EXCLUDED.dispatched_at, delivery_attempt.dispatched_at),
         completed_at        = EXCLUDED.completed_at,
         updated_at          = now()

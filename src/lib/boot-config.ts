@@ -2,6 +2,7 @@ import { bearerConfig } from './auth/bearer';
 import { contentConfig } from './content/resolver';
 import { auditRetentionDays } from './db/retention';
 import { recoveryMaxAgeHours } from './audit/recover';
+import { recipientHashKey } from './audit/recipient';
 import { urgentDefaultDeadlineS } from './deadline';
 import { poolConfig } from './pools';
 import { resolveCacheTtlMs } from './send/resolver-cache';
@@ -21,4 +22,5 @@ export function validateBootConfig(env: NodeJS.ProcessEnv = process.env): void {
   bearerConfig(env);
   contentConfig(env);
   auditRetentionDays(env);
+  recipientHashKey(env);
 }

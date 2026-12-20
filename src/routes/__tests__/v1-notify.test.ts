@@ -22,6 +22,7 @@ vi.mock('../../lib/dedupe', () => dd);
 
 const Fastify = (await import('fastify')).default;
 const { v1NotifyRoutes } = await import('../v1-notify');
+const { maskRecipient } = await import('../../lib/audit/recipient');
 const { SendError, StoreUnavailable } = await import('../../lib/send/errors');
 
 const delivery = (channel: string, contentRefs: unknown[] = []) => ({ channel, contentRefs, to: channel === 'email' ? 'a@b.co' : '+919999999999', templateKey: `k_${channel}`, provider: 'msg91', providerTemplateId: 'f', rendered: { mode: 'provider', channel, providerTemplateId: 'f', variables: { name: 'A' } }, dlt: { senderId: null, dltEntityId: null, dltHeaderId: null, dltTagId: null } });
@@ -294,7 +295,7 @@ describe('POST /v1/notify', () => {
     await post({ ...body, priority: 'urgent' });
     await new Promise((r) => setImmediate(r));
     const recs = store.recordAcceptedMany.mock.calls[0]![0] as any[];
-    for (const r of recs) expect(r.payload.to).toEqual({ phone: '+919999999999', email: 'a@b.co' });
+    for (const r of recs) expect(r.payload.to).toEqual({ phone: maskRecipient('+919999999999'), email: maskRecipient('a@b.co') });
     expect(JSON.stringify(recs)).not.toContain('123456');
   });
 });

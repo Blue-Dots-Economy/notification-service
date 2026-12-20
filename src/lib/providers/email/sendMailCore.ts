@@ -2,6 +2,7 @@ import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
 import nodemailer, { type Transporter } from 'nodemailer';
 import SMTPTransport from 'nodemailer/lib/smtp-transport';
 import { providerTimeoutMs } from '../http';
+import { maskEmail } from '../../mask';
 
 // Default `SentMessageInfo`, not the SMTP one: this holds an SES or an SMTP
 // transport, whose info types differ. Only the shared `messageId` is read.
@@ -44,15 +45,8 @@ const {
 
 const isTrue = (v?: string) => String(v).toLowerCase() === 'true';
 
-/**
- * `a***@domain`, or `***` when the input is not an address. Log lines carry
- * recipients only in this form: `MAIL_LOG` is set in deployed environments.
- */
-export function maskEmail(address: string): string {
-  const at = address.lastIndexOf('@');
-  if (at < 1 || at === address.length - 1) return '***';
-  return `${address[0]}***${address.slice(at)}`;
-}
+// `MAIL_LOG` is set in deployed environments: log lines carry recipients only masked.
+export { maskEmail };
 
 const EMAIL_IN_TEXT = /[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g;
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/\S+/gi;

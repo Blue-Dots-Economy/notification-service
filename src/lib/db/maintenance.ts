@@ -72,10 +72,13 @@ export async function checkDefaultPartitions(client: PoolClient): Promise<Record
   return out;
 }
 
+/** `PARTITION_MAINTENANCE_INTERVAL_MS`, default 6h. */
+export function maintenanceIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  return Number(env.PARTITION_MAINTENANCE_INTERVAL_MS) || DEFAULT_INTERVAL_MS;
+}
+
 /** Run once now, then on an interval. Failures are logged, never thrown. */
-export function startPartitionMaintenance(
-  intervalMs = Number(process.env.PARTITION_MAINTENANCE_INTERVAL_MS) || DEFAULT_INTERVAL_MS,
-): NodeJS.Timeout {
+export function startPartitionMaintenance(intervalMs = maintenanceIntervalMs()): NodeJS.Timeout {
   const tick = () =>
     runPartitionMaintenance().catch((err) =>
       console.error('Partition maintenance failed:', describeDbError(err)),

@@ -62,3 +62,41 @@ describe('event row identity', () => {
     expect(await eventColumns(() => recordAccepted(rec))).toMatchObject({ event_type: null, domain: null, template_key: 'login_otp' });
   });
 });
+
+describe('upsertAttempt — no recipient once the attempt is sent or ended', () => {
+  const rec = {
+    ids: { eventId: 'e', attemptId: 'a', createdAt: 't', correlationId: 'c' },
+    network: 'n', source: 's', priority: 'other' as const, channel: 'sms', templateId: 'k',
+    eventType: null, domain: null, templateKey: 'k',
+    payload: {}, recoverable: true, job: { to: '+919812345678' }, recipients: ['+919812345678'],
+  };
+  /** The attempt upsert: its SQL and its column → value map for the insert branch. */
+  async function attemptWrite(status: Parameters<typeof import('../store').upsertAttempt>[1]['status'], error?: string) {
+    const { upsertAttempt } = await import('../store');
+    executed.length = 0;
+    await upsertAttempt(rec, { status, attemptNo: 1, error });
+    const { sql, params } = dialect.sqlToQuery(executed[1] as SQL);
+    expect(sql).toMatch(/INSERT INTO delivery_attempt/);
+    return { sql, params };
+  }
+
+  it.each(['queued', 'dispatching'] as const)('keeps the job copy while %s', async (status) => {
+    const { params } = await attemptWrite(status);
+    expect(params).toContain(JSON.stringify(rec.job));
+  });
+
+  it.each(['sent', 'accepted_by_provider', 'delivered', 'bounced', 'failed', 'expired'] as const)(
+    'stores no job copy and clears the existing one on %s',
+    async (status) => {
+      const { sql, params } = await attemptWrite(status);
+      expect(JSON.stringify(params)).not.toContain('9812345678');
+      expect(sql).toMatch(/job\s*=\s*CASE WHEN EXCLUDED\.status_rank >= 2 THEN NULL ELSE delivery_attempt\.job END/);
+    },
+  );
+
+  it('replaces the recipient in stored error text with its display form', async () => {
+    const { params } = await attemptWrite('failed', 'invalid number +919812345678');
+    expect(params).toContain('invalid number ***5678');
+    expect(JSON.stringify(params)).not.toContain('9812345678');
+  });
+});

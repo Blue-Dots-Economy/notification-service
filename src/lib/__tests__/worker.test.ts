@@ -94,6 +94,7 @@ vi.mock('node:child_process', () => ({ fork }));
 
 const queue = await import('../queue');
 const { processJob, spawnWorker, validateWorkerConfig } = await import('../worker');
+const { maskRecipient } = await import('../audit/recipient');
 
 const job = (over: Partial<Job> = {}): Job => ({
   job_id: 'job-1',
@@ -773,7 +774,7 @@ describe('v1 jobs', () => {
     const rec = toAcceptedRecord(next, 'worker');
     expect(rec.job).toBeUndefined();
     expect(rec.recoverable).toBe(false);
-    expect(rec.payload).toEqual({ to: 'a@b.c', variable_names: ['code'] });
+    expect(rec.payload).toEqual({ to: maskRecipient('a@b.c'), variable_names: ['code'] });
   });
 
   it('a fall-through past the deadline expires instead of pushing', async () => {
