@@ -1,5 +1,6 @@
 import { FastifyReply } from 'fastify';
 import { describeDbError } from '../lib/db/errors';
+import { sendProblem } from '../lib/http/problem';
 import { NetworkNotConfigured } from '../lib/network';
 import { TemplateError } from '../lib/templates/errors';
 
@@ -12,12 +13,12 @@ import { TemplateError } from '../lib/templates/errors';
  */
 export function sendAdminError(reply: FastifyReply, err: unknown): FastifyReply {
   if (err instanceof NetworkNotConfigured) {
-    return reply.code(503).send({ error: 'network_not_configured' });
+    return sendProblem(reply, 503, { error: 'network_not_configured' });
   }
   if (err instanceof TemplateError) {
     const status = err.code === 'not_found' ? 404 : err.code === 'invalid_state' || err.code === 'template_in_use' ? 409 : 422;
-    return reply.code(status).send({ error: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+    return sendProblem(reply, status, { error: err.code, message: err.message, ...(err.details ? { extra: { details: err.details } } : {}) });
   }
   reply.log.error(`admin request failed: ${describeDbError(err)}`);
-  return reply.code(503).send({ error: 'database_unavailable' });
+  return sendProblem(reply, 503, { error: 'database_unavailable' });
 }

@@ -19,6 +19,7 @@ This is a **Fastify notification service** that queues and asynchronously proces
 **Build & Run:**
 - `pnpm build` — Compile TypeScript to `dist/`
 - `pnpm start` — Run compiled server from `dist/server.js`
+- `pnpm spec:dump` — Rebuild and write `openapi.json` (commit it with any API change)
 
 **Testing:**
 - `pnpm test` — vitest, single run. No Docker, Redis or Postgres needed: Redis is faked in-process
@@ -231,7 +232,7 @@ rollups and erasure tooling remain #65.
 
 ### Authentication
 
-One preHandler, `authenticate({ scope, legacyHmacV1? })` (`src/plugins/auth.ts`), guards every route except `GET /metrics` (unauthenticated, content-free). A request carries **one** of two credential types:
+One preHandler, `authenticate({ scope, legacyHmacV1? })` (`src/plugins/auth.ts`), guards every route except `GET /metrics`, `GET /health/live` and `GET /health/ready` (unauthenticated, content-free). A request carries **one** of two credential types:
 
 - **HMAC v2** headers: `X-NS-Key`, `X-NS-Timestamp`, `X-NS-Nonce`, `X-NS-Signature: v2=<64 lowercase hex>`.
 - **Keycloak bearer token**: `Authorization: Bearer <jwt>`.
@@ -257,10 +258,10 @@ METHOD\npath\ntimestamp\nnonce\nsha256(body)
 | `/v1/admin/templates*`, `/v1/admin/policies*`, `GET /v1/admin/export` | `templates:admin` |
 | `POST /failed/retry` | `templates:admin` |
 | `GET /providers`, `GET /providers/:name`, `GET /metrics/queue` | any authenticated principal |
-| `GET /metrics` | none |
+| `GET /metrics`, `GET /health/live`, `GET /health/ready` | none |
 | `GET /`, `GET /openapi.json` | none; registered only when `NS_DOCS_ENABLED=true` |
 
-A missing scope is `403 {"error":"Insufficient scope","required":"<scope>"}`. `POST /failed/retry` needs `templates:admin` because replaying the dead-letter queue re-sends other callers' messages: a sending-only credential gets `403` there. Administration of DLT-registered templates likewise needs the admin scope, which a sending credential does not carry.
+A missing scope is `403 {"error":"Insufficient scope","required":"<scope>", ...problem fields}` (see API standard). `POST /failed/retry` needs `templates:admin` because replaying the dead-letter queue re-sends other callers' messages: a sending-only credential gets `403` there. Administration of DLT-registered templates likewise needs the admin scope, which a sending credential does not carry.
 
 **HMAC keys and scopes.** `INTERNAL_SECRETS_JSON` names a file of this shape (`src/lib/auth/secrets.ts`, validated at boot):
 ```json
@@ -713,6 +714,7 @@ are per delivery and live on `delivery_attempt.template_id`.
 - `providers.ts` — Provider discovery endpoints
 - `metrics.ts` — Queue metrics endpoint (authenticated JSON) **and** `/metrics`,
   the unauthenticated Prometheus scrape endpoint
+- `health.ts` — `GET /health/live` and `GET /health/ready` (see API standard)
 - `retry.ts` — Manual DLQ retry endpoint (`refused` in the response; see DLQ replay cap)
 - `admin-templates.ts`, `admin-policies.ts` — template and policy admin API (see Templates and policies)
 
@@ -726,7 +728,8 @@ are per delivery and live on `delivery_attempt.template_id`.
 - `db/`, `audit/` — Postgres client, migrations, partition maintenance, audit store, stamps, recovery (see Persistence)
 - `auth/` — `secrets.ts` (signing keys and scopes from `INTERNAL_SECRETS_JSON`), `hmac.ts`, `bearer.ts`, `principal.ts`
 - `providers/` — Provider implementations (auto-loaded)
-- `utils/openapi.ts` — OpenAPI document builder
+- `utils/openapi.ts` — OpenAPI document builder (dumped to `openapi.json` by `pnpm spec:dump`)
+- `http/problem.ts`, `http/standard.ts` — problem+json errors, request id, trace id, log redaction
 - `utils/provider-docs.ts` — Provider schema/payload serialization
 
 **Other**:
@@ -969,10 +972,51 @@ replay is refused. The drain **skips** capped entries (they stay in the DLQ),
 reports them in `refused`, and continues, so one capped job cannot block the rest. `/failed/retry`
 responds `{retried, retried_count, skipped, refused, not_found}`.
 
+## API standard (errors, request id, health)
+
+The service follows the shared Blue Dots API standard: `docs/standards/api-standard.md` (a copy of
+signals-dpg's; change it there first) and `.claude/rules/api-design.md`. Code: `src/lib/http/`.
+
+- **Errors are problem+json, add-only.** Every 4xx/5xx goes through `sendProblem`
+  (`src/lib/http/problem.ts`): the routes, `authenticate`, `sendAdminError`, and the central error
+  and not-found handlers (`registerApiStandard`, `src/lib/http/standard.ts`). The body is
+  `Content-Type: application/problem+json` with `type`, `title`, `status`, `detail`, `code`,
+  `request_id`, **and every field the route sent before** — `error` keeps its old value even when
+  it is free text (`Insufficient scope`, `duplicate-fallback`, `audit store unavailable`) because
+  callers match on it; the upper-case machine code is in `code` (derived from `error`, e.g.
+  `INSUFFICIENT_SCOPE`). `message` is always present (it repeats `error` where the route had no
+  message). Route extras stay at the top level: `required` (403), `kind`/`details` (422),
+  `job_id`/`enqueued`/`reason` (legacy `/notify` dedupe 409), `enqueued:false` (503), the retry
+  counts (`POST /failed/retry` 404). Zod 400s keep the `z.formatError` tree at the top level with
+  `error: "VALIDATION_ERROR"` and add `errors[]` (JSON Pointers). Success answers, including the
+  200 duplicate replays, are unchanged.
+- **500s never carry the internal message** (it can name a host, SQL or a recipient): the body says
+  `Internal Server Error` / `INTERNAL_ERROR`. The log line has the request id, method and route
+  and `safeErrorSummary(err)`: `describeDbError` for a database error, otherwise the error's name
+  and code. Never the message or stack.
+- **Request id.** `X-Request-Id` from the caller is kept when it is 1–128 chars of
+  `[A-Za-z0-9._:-]`; anything else is replaced by a UUID, never echoed. It is echoed on every
+  response, logged as `reqId`, and equals `request_id` in error bodies. It is read in
+  `genReqId` only — the raw body and the HMAC canonical string are untouched.
+- **Trace.** A well-formed W3C `traceparent` adds `trace_id` to the request's log lines; it is
+  never forwarded to a provider.
+- **Log redaction.** `authorization`, `X-NS-Signature`, `X-NS-Key`, `X-NS-Nonce`, and any `to` /
+  `recipients` field are redacted (`LOG_REDACT_PATHS`). Fastify's request serializer logs no
+  headers anyway; the redaction holds if a log line ever carries them.
+- **Health.** `GET /health/live` (no I/O) answers `{"status":"ok","checks":{}}`.
+  `GET /health/ready` runs Postgres `select 1` and Redis `PING`, each capped at 2 s, and answers
+  `200 {"status":"ok","checks":{"postgres":"ok","redis":"ok"}}` or `503` with `"status":"down"`
+  and the failing check `"down"` — nothing else (no error text, host or timing). The worker is
+  not checked: the API process forks it and exits if it dies. Both are unauthenticated and
+  pinned as `none` in `src/__tests__/route-scopes.test.ts`.
+- **`openapi.json`** at the repo root is generated from `src/lib/utils/openapi.ts` by
+  `pnpm spec:dump` and committed; regenerate it whenever a route or its documentation changes.
+  The `API standard` workflow lints it (see CI).
+
 ## Observability
 
-`GET /metrics` serves Prometheus text exposition. It is the **only unauthenticated route**,
-because Prometheus cannot produce this service's HMAC signature; that is acceptable only
+`GET /metrics` serves Prometheus text exposition. It is unauthenticated (as are the content-free
+health probes above), because Prometheus cannot produce this service's HMAC signature; that is acceptable only
 because the exposition carries counts and queue depths — never recipients, variables or message
 content. Keep it that way.
 
@@ -1071,6 +1115,17 @@ concluded `success`. Three things about it are deliberate and easy to undo by ac
   commit CI never saw), not a tag on a commit CI rejected; a "did it fail?" test would pass it.
 - Both carry a `skip_ci_check` input for an emergency publish, which logs a warning naming the
   commit so the bypass is visible.
+
+**`api-standard.yml`** (every `pull_request`) lints `openapi.json` with `.spectral.yaml` (shared
+ruleset; keep it identical to the other repos' copies) and fails on findings the PR **adds**
+against the base branch's `openapi.json`, then runs oasdiff for breaking changes (an intended
+break goes in `.oasdiff-ignore.txt` with its reason). Logic: `.github/scripts/api-standard-check.sh`
++ `.mjs`, copied from signals-search with one adaptation: when the base branch has **no**
+`openapi.json` (the PR that first commits it, and promotion PRs until it reaches `develop`/`main`),
+the branch's own spec is the baseline (a `::warning::` says so), so that PR passes. `ci.yaml`
+runs `pnpm spec:dump` and fails if `openapi.json` then differs from the committed file. The existing routes carry known
+findings (non-`/v1` paths, camelCase provider fields, no `Idempotency-Key` on admin creates,
+JSON-not-merge-patch PATCH); they are baseline, adopted as the routes change.
 
 **Sprint tags come in three kinds, each cut from its own branch: candidate `YYYYMM-sN-rcN` from `develop`, release `YYYYMM-sN` from `main`, hotfix `YYYYMM-sN.M` from `release/YYYYMM-sN`. Never `feature`.** Cutting the release tag also creates `release/<sprint>`; hotfixes are PRs into that branch, and `sync-release-branch.yml` opens carry-back PRs into `develop` and `feature` (merge commit, not squash). `base` is only for `v*.*.*` and extra tags (default `main`; `develop` or `main`), sprint tags ignore it. Merges into `feature` run no CI — `pull_request` runs record the PR head, not the resulting merge commit — so the gate will refuse a tag cut there.
 

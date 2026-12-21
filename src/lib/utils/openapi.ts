@@ -9,22 +9,65 @@ const adminSecurity = [{ requestSignature: [] }, { bearerAuth: ['templates:admin
 const anySecurity = [{ requestSignature: [] }, { bearerAuth: [] }];
 
 
-const errorBody = (description: string) => ({
+// RFC 9457 problem details (docs/standards/api-standard.md, Errors). `error` and
+// `message` are the fields callers parsed before the standard; they stay.
+const problemProperties = {
+  type: { type: 'string', format: 'uri' },
+  title: { type: 'string' },
+  status: { type: 'integer' },
+  detail: { type: 'string' },
+  code: { type: 'string', description: 'Upper-case machine code, derived from `error` where `error` is free text.' },
+  request_id: { type: 'string', description: 'Equals the X-Request-Id response header.' },
+  error: { type: 'string', description: 'The error value callers matched on before problem+json (kept unchanged).' },
+  message: { type: 'string', description: 'Names variables, never their values.' },
+  errors: {
+    type: 'array',
+    description: 'Field errors of a 400 validation failure; `pointer` is a JSON Pointer into the request body.',
+    items: {
+      type: 'object',
+      required: ['pointer', 'code', 'detail'],
+      properties: { pointer: { type: 'string' }, code: { type: 'string' }, detail: { type: 'string' } },
+    },
+  },
+};
+
+/** A problem+json error response; `properties` documents the route's own extra fields. */
+const errorBody = (description: string, properties: Record<string, unknown> = {}, required: string[] = []) => ({
+  description,
+  content: {
+    'application/problem+json': {
+      schema: {
+        type: 'object',
+        required: ['type', 'title', 'status', 'code', 'request_id', 'error', 'message', ...required],
+        properties: { ...problemProperties, ...properties },
+        additionalProperties: true,
+      },
+    },
+  },
+});
+
+/** The standard health body: `{status, checks}` and nothing else. */
+const healthBody = (description: string) => ({
   description,
   content: {
     'application/json': {
       schema: {
         type: 'object',
-        required: ['error'],
+        required: ['status', 'checks'],
         properties: {
-          error: { type: 'string' },
-          message: { type: 'string', description: 'Names variables, never their values.' },
-          details: { type: 'object', additionalProperties: true },
+          status: { type: 'string', enum: ['ok', 'degraded', 'down'] },
+          checks: { type: 'object', additionalProperties: { type: 'string', enum: ['ok', 'down'] } },
         },
       },
     },
   },
 });
+
+const details = { details: { type: 'object', additionalProperties: true } };
+
+/** A 400 from a Zod check: problem fields, `errors[]`, and the Zod error tree beside them as before. */
+const validationError = (description: string) =>
+  errorBody(`${description}. \`error\` is VALIDATION_ERROR; the Zod format tree (\`_errors\` and one key per field) is kept beside the problem fields.`);
 
 const unauthorized = () =>
   errorBody('Missing, malformed, expired or invalid credentials, or both credential types on one request');
@@ -35,16 +78,14 @@ const forbidden = (role: string) =>
   errorBody(`Insufficient scope: the credential lacks \`${role}\` ({"error":"Insufficient scope","required":"${role}"})`);
 
 const adminErrors = {
-  '400': {
-    description: 'Validation error (Zod format): unknown keys, wrong types or a malformed id',
-    content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } },
-  },
+  '400': validationError('Validation error: unknown keys, wrong types or a malformed id'),
   '401': unauthorized(),
   '403': forbidden('templates:admin'),
-  '404': errorBody('not_found: no such template or policy'),
-  '409': errorBody('invalid_state: the row is not in a state that allows this change'),
+  '404': errorBody('not_found: no such template or policy', details),
+  '409': errorBody('invalid_state: the row is not in a state that allows this change', details),
   '422': errorBody(
-    'A template or policy rule was violated (vendor_mismatch, incomplete_template, undeclared_token, unused_variable, body_too_long, invalid_contract, unknown_channel, missing_variable, unknown_variable, invalid_variable, content_unavailable, unknown_content_key, content_unresolved, invalid_content)'
+    'A template or policy rule was violated (vendor_mismatch, incomplete_template, undeclared_token, unused_variable, body_too_long, invalid_contract, unknown_channel, missing_variable, unknown_variable, invalid_variable, content_unavailable, unknown_content_key, content_unresolved, invalid_content)',
+    details,
   ),
   '503': errorBody(
     `network_not_configured: NS_NETWORK is not set; database_unavailable: the template/policy store could not be reached; ${AUTH_UNAVAILABLE}`,
@@ -70,7 +111,8 @@ const idParam = {
 
 const statusEnum = ['draft', 'active', 'retired'];
 
-const adminOp = (summary: string, description: string, extra: Record<string, unknown>) => ({
+const adminOp = (operationId: string, summary: string, description: string, extra: Record<string, unknown>) => ({
+  operationId,
   summary,
   tags: ['admin'],
   description,
@@ -278,7 +320,7 @@ const ref = (name: string) => ({ $ref: `#/components/schemas/${name}` });
 
 const adminPaths = {
   '/v1/admin/templates': {
-    get: adminOp('List templates', 'Filter by channel, template_key and status. Scoped to NS_NETWORK.', {
+    get: adminOp('listTemplates', 'List templates', 'Filter by channel, template_key and status. Scoped to NS_NETWORK.', {
       parameters: templateListQuery,
       responses: {
         '200': {
@@ -292,17 +334,17 @@ const adminPaths = {
         ...adminErrors,
       },
     }),
-    post: adminOp('Create a template draft', 'Creates the next version as a draft. Only drafts are editable.', {
+    post: adminOp('createTemplate', 'Create a template draft', 'Creates the next version as a draft. Only drafts are editable.', {
       requestBody: jsonBody(ref('TemplateCreate')),
       responses: { '201': ok('Draft created', 'Template'), ...adminErrors },
     }),
   },
   '/v1/admin/templates/{id}': {
-    get: adminOp('Get a template', 'Any status.', {
+    get: adminOp('getTemplate', 'Get a template', 'Any status.', {
       parameters: [idParam],
       responses: { '200': ok('Template', 'Template'), ...adminErrors },
     }),
-    patch: adminOp('Edit a template draft', 'Active and retired templates are immutable (409 invalid_state); create a new draft instead.', {
+    patch: adminOp('updateTemplate', 'Edit a template draft', 'Active and retired templates are immutable (409 invalid_state); create a new draft instead.', {
       parameters: [idParam],
       requestBody: jsonBody(ref('TemplatePatch')),
       responses: { '200': ok('Updated draft', 'Template'), ...adminErrors },
@@ -310,6 +352,7 @@ const adminPaths = {
   },
   '/v1/admin/templates/{id}/publish': {
     post: adminOp(
+      'publishTemplate',
       'Publish a template draft',
       'Validates the template, then makes it active and retires the previous active version for the same (network, channel, template_key, locale) under an advisory lock.',
       {
@@ -319,13 +362,13 @@ const adminPaths = {
     ),
   },
   '/v1/admin/templates/{id}/retire': {
-    post: adminOp('Retire a template', 'Retiring never deletes the row.', {
+    post: adminOp('retireTemplate', 'Retire a template', 'Retiring never deletes the row.', {
       parameters: [idParam],
       responses: { '200': ok('Retired template', 'Template'), ...adminErrors },
     }),
   },
   '/v1/admin/templates/{id}/preview': {
-    post: adminOp('Render a template with variables', 'Works for any status. Variables are validated against the contract; nothing is sent.', {
+    post: adminOp('previewTemplate', 'Render a template with variables', 'Works for any status. Variables are validated against the contract; nothing is sent.', {
       parameters: [idParam],
       requestBody: jsonBody({
         type: 'object',
@@ -347,7 +390,7 @@ const adminPaths = {
     }),
   },
   '/v1/admin/policies': {
-    get: adminOp('List routing policies', 'Filter by domain, event_type and status. Scoped to NS_NETWORK.', {
+    get: adminOp('listPolicies', 'List routing policies', 'Filter by domain, event_type and status. Scoped to NS_NETWORK.', {
       parameters: policyListQuery,
       responses: {
         '200': {
@@ -361,17 +404,17 @@ const adminPaths = {
         ...adminErrors,
       },
     }),
-    post: adminOp('Create a policy draft', 'A null domain or event_type means "any".', {
+    post: adminOp('createPolicy', 'Create a policy draft', 'A null domain or event_type means "any".', {
       requestBody: jsonBody(ref('PolicyCreate')),
       responses: { '201': ok('Draft created', 'Policy'), ...adminErrors },
     }),
   },
   '/v1/admin/policies/{id}': {
-    get: adminOp('Get a policy', 'Any status.', {
+    get: adminOp('getPolicy', 'Get a policy', 'Any status.', {
       parameters: [idParam],
       responses: { '200': ok('Policy', 'Policy'), ...adminErrors },
     }),
-    patch: adminOp('Edit a policy draft', 'Active and retired policies are immutable (409 invalid_state).', {
+    patch: adminOp('updatePolicy', 'Edit a policy draft', 'Active and retired policies are immutable (409 invalid_state).', {
       parameters: [idParam],
       requestBody: jsonBody(ref('PolicyPatch')),
       responses: { '200': ok('Updated draft', 'Policy'), ...adminErrors },
@@ -379,6 +422,7 @@ const adminPaths = {
   },
   '/v1/admin/policies/{id}/publish': {
     post: adminOp(
+      'publishPolicy',
       'Publish a policy draft',
       'Requires an active template for every listed channel. Retires the previous active policy for the same (domain, event_type) under an advisory lock.',
       {
@@ -388,7 +432,7 @@ const adminPaths = {
     ),
   },
   '/v1/admin/policies/{id}/retire': {
-    post: adminOp('Retire a policy', 'Retiring never deletes the row.', {
+    post: adminOp('retirePolicy', 'Retire a policy', 'Retiring never deletes the row.', {
       parameters: [idParam],
       responses: { '200': ok('Retired policy', 'Policy'), ...adminErrors },
     }),
@@ -398,6 +442,7 @@ const adminPaths = {
 const adminExportPath = {
   '/v1/admin/export': {
     get: adminOp(
+      'exportCatalogue',
       'Export the active catalogue',
       'Active templates (for the deployment\'s current vendors) and policies of NS_NETWORK, in the catalogue format that NS_SEED_FILE reads. Carries no ids, versions, actors or timestamps; output is sorted so two exports of one store are identical apart from `version` (the export timestamp).',
       {
@@ -408,7 +453,7 @@ const adminExportPath = {
           },
           '401': adminErrors['401'],
           '403': adminErrors['403'],
-          '422': errorBody('export_invalid: the active rows do not fit the catalogue format (e.g. more than 500 templates); the message names paths only'),
+          '422': errorBody('export_invalid: the active rows do not fit the catalogue format (e.g. more than 500 templates); the message names paths only', details),
           '503': adminErrors['503'],
         },
       }
@@ -440,6 +485,7 @@ export function openApiDocument() {
       ...adminExportPath,
       '/v1/notify': {
         post: {
+          operationId: 'sendNotification',
           summary: 'Send a notification (Send API v1)',
           tags: ['send'],
           description:
@@ -510,28 +556,15 @@ export function openApiDocument() {
               description: 'Accepted. Delivery is asynchronous.',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/SendAccepted' } } },
             },
-            '400': { description: 'Invalid request (Zod format), or `invalid_deadline`' },
+            '400': validationError('Invalid request, or `invalid_deadline` (no `errors[]`)'),
             '401': unauthorized(),
             '403': forbidden('notify:send'),
-            '409': errorBody('idempotency_in_progress, or duplicate-fallback (a repeat without an idempotency_key within 5 seconds)'),
-            '422': {
-              description:
-                'The send was refused. `kind` is `caller` (missing_variable, unknown_variable, invalid_variable, no_reachable_channel) or `configuration` (not_found, vendor_mismatch, incomplete_template, body_too_long, unknown_channel, no_policy, content_unavailable, unknown_content_key, content_unresolved, invalid_content).',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    required: ['error', 'kind', 'message'],
-                    properties: {
-                      error: { type: 'string' },
-                      kind: { type: 'string', enum: ['caller', 'configuration'] },
-                      message: { type: 'string', description: 'Names variables, never their values.' },
-                      details: { type: 'object', additionalProperties: true },
-                    },
-                  },
-                },
-              },
-            },
+            '409': errorBody('idempotency_in_progress, idempotency_key_priority_mismatch, or duplicate-fallback (a repeat without an idempotency_key within 5 seconds)'),
+            '422': errorBody(
+              'The send was refused. `kind` is `caller` (missing_variable, unknown_variable, invalid_variable, no_reachable_channel) or `configuration` (not_found, vendor_mismatch, incomplete_template, body_too_long, unknown_channel, no_policy, content_unavailable, unknown_content_key, content_unresolved, invalid_content).',
+              { kind: { type: 'string', enum: ['caller', 'configuration'] }, ...details },
+              ['kind'],
+            ),
             '503': errorBody(
               `network_not_configured: NS_NETWORK is not set; template store unavailable: a template or policy not yet cached could not be read; audit store unavailable (normal and bulk sends); ${AUTH_UNAVAILABLE}`,
             ),
@@ -540,6 +573,7 @@ export function openApiDocument() {
       },
       '/notify': {
         post: {
+          operationId: 'sendNotificationLegacy',
           summary: 'Queue a notification',
           description:
             'Legacy send route, kept until the cutover release. Requires `notify:send`. Also accepts HMAC `v1` signatures (no body digest).',
@@ -622,31 +656,29 @@ export function openApiDocument() {
                 },
               },
             },
-            '400': { description: 'Invalid request or provider/template' },
+            '400': errorBody(
+              'Invalid request (VALIDATION_ERROR, with the Zod format tree beside the problem fields); `Unknown provider channel` / `Unknown template for provider`; or invalid variables (`error` is then the Zod error tree, as before; `code` INVALID_VARIABLES, `errors[]` points under /variables)',
+              { error: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], description: 'A string, or the Zod error tree for invalid variables (kept unchanged).' } },
+            ),
             '401': unauthorized(),
             '403': forbidden('notify:send'),
-            '503': authUnavailable(),
-            '409': {
-              description:
-                'Suppressed as a duplicate by the fallback content-hash key (no `dedupe_id` was supplied). Nothing was sent. Pass an explicit `dedupe_id` if the send is a deliberate retry.',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      job_id: { type: 'string' },
-                      enqueued: { type: 'boolean' },
-                      reason: { type: 'string', enum: ['duplicate-fallback'] },
-                    },
-                  },
-                },
+            '503': errorBody(`audit store unavailable (\`enqueued: false\`): the send was not recorded, so it was refused; ${AUTH_UNAVAILABLE}`, {
+              enqueued: { type: 'boolean' },
+            }),
+            '409': errorBody(
+              'duplicate-fallback: suppressed as a duplicate by the fallback content-hash key (no `dedupe_id` was supplied). Nothing was sent. Pass an explicit `dedupe_id` if the send is a deliberate retry.',
+              {
+                job_id: { type: 'string', format: 'uuid' },
+                enqueued: { type: 'boolean' },
+                reason: { type: 'string', enum: ['duplicate-fallback'] },
               },
-            },
+            ),
           },
         },
       },
       '/providers': {
         get: {
+          operationId: 'listProviders',
           summary: 'List providers and complete notify payloads',
           security: anySecurity,
           responses: {
@@ -665,6 +697,7 @@ export function openApiDocument() {
       },
       '/providers/{name}': {
         get: {
+          operationId: 'getProvider',
           summary: 'Find a provider by name',
           security: anySecurity,
           parameters: [
@@ -686,13 +719,14 @@ export function openApiDocument() {
               },
             },
             '401': unauthorized(),
-            '404': { description: 'Provider not found' },
+            '404': errorBody('Provider not found'),
             '503': authUnavailable(),
           },
         },
       },
       '/metrics/queue': {
         get: {
+          operationId: 'getQueueMetrics',
           summary: 'Read Redis queue metrics',
           security: anySecurity,
           responses: {
@@ -720,9 +754,32 @@ export function openApiDocument() {
           },
         },
       },
+      '/health/live': {
+        get: {
+          operationId: 'healthLive',
+          summary: 'Liveness probe: the process is up (no dependency checks)',
+          tags: ['health'],
+          security: [],
+          responses: { '200': healthBody('Always ok while the process serves requests') },
+        },
+      },
+      '/health/ready': {
+        get: {
+          operationId: 'healthReady',
+          summary: 'Readiness probe: Postgres (select 1) and Redis (PING) answer within 2 s each; 503 when either is down',
+          tags: ['health'],
+          security: [],
+          responses: {
+            '200': healthBody('Postgres and Redis are reachable'),
+            '503': healthBody('Postgres or Redis is down (or did not answer within 2 s)'),
+          },
+        },
+      },
       '/openapi.json': {
         get: {
+          operationId: 'getOpenApiDocument',
           summary: 'OpenAPI document used by Scalar (served only when NS_DOCS_ENABLED=true)',
+          security: [],
           responses: {
             '200': { description: 'OpenAPI 3.1 document' },
           },
@@ -730,6 +787,7 @@ export function openApiDocument() {
       },
       '/failed/retry': {
         post: {
+          operationId: 'retryFailedJobs',
           summary: 'Manually retry failed jobs from the dead-letter queue',
           description: 'Operator action: requires `templates:admin`. A credential holding only `notify:send` receives 403.',
           security: adminSecurity,
@@ -789,10 +847,15 @@ export function openApiDocument() {
                 },
               },
             },
-            '400': { description: 'Invalid retry request' },
+            '400': validationError('Invalid retry request'),
             '401': unauthorized(),
             '403': forbidden('templates:admin'),
-            '404': { description: 'Requested failed job was not found' },
+            '404': errorBody('job_not_found: the requested failed job is not in the dead-letter queue. The retry counts are kept beside the problem fields.', {
+              retried: { type: 'array', items: { type: 'string' } },
+              skipped: { type: 'integer' },
+              refused: { type: 'array', items: { type: 'string' } },
+              not_found: { type: 'array', items: { type: 'string' } },
+            }),
             '503': authUnavailable(),
           },
         },

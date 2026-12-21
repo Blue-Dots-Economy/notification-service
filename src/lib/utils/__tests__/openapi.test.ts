@@ -82,7 +82,42 @@ describe('openApiDocument', () => {
     for (const code of ['200', '202', '400', '401', '403', '409', '422', '503']) expect(op.responses[code], code).toBeDefined();
     expect(schema.properties.correlation_id.maxLength).toBe(128);
     expect(Object.keys(schema.properties.attachments.items.properties)).toEqual(['filename', 'contentType', 'data']);
-    expect(op.responses['422'].content['application/json'].schema.properties.kind.enum).toEqual(['caller', 'configuration']);
+    expect(op.responses['422'].content['application/problem+json'].schema.properties.kind.enum).toEqual(['caller', 'configuration']);
+  });
+
+  it('documents every 4xx/5xx outside /health as problem+json that keeps error and message', () => {
+    const doc = openApiDocument() as { paths: Record<string, Record<string, any>> };
+    let checked = 0;
+    for (const [path, ops] of Object.entries(doc.paths)) {
+      if (path.startsWith('/health/')) continue;
+      for (const op of Object.values(ops)) {
+        for (const [code, res] of Object.entries<any>(op.responses)) {
+          if (!/^[45]/.test(code)) continue;
+          expect(Object.keys(res.content ?? {}), `${path} ${code}`).toEqual(['application/problem+json']);
+          const schema = res.content['application/problem+json'].schema;
+          for (const f of ['type', 'title', 'status', 'detail', 'code', 'request_id', 'error', 'message']) expect(schema.properties[f], `${path} ${code} ${f}`).toBeDefined();
+          checked += 1;
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(50);
+  });
+
+  it('documents the health probes as unauthenticated with the standard body', () => {
+    const doc = openApiDocument() as { paths: Record<string, Record<string, any>> };
+    for (const p of ['/health/live', '/health/ready']) {
+      const op = doc.paths[p].get;
+      expect(op.security, p).toEqual([]);
+      expect(Object.keys(op.responses['200'].content['application/json'].schema.properties)).toEqual(['status', 'checks']);
+    }
+    expect(doc.paths['/health/ready'].get.responses['503']).toBeDefined();
+  });
+
+  it('gives every operation an operationId', () => {
+    const doc = openApiDocument() as { paths: Record<string, Record<string, any>> };
+    const ids = Object.values(doc.paths).flatMap((ops) => Object.values(ops).map((op: any) => op.operationId));
+    expect(ids.every((id) => typeof id === 'string' && id.length > 0)).toBe(true);
+    expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('every bearer-capable operation documents the 503 for an unreachable Keycloak key set', () => {

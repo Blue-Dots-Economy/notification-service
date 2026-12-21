@@ -14,6 +14,17 @@ function isWrapped(err: MaybePgError & { name?: unknown; query?: unknown; params
   return err.name === 'DrizzleQueryError' || ('query' in err && 'params' in err);
 }
 
+/**
+ * True for a Drizzle-wrapped query error or a Postgres driver error (a
+ * five-character SQLSTATE `code` plus the driver's `severity`).
+ */
+export function isDbError(err: unknown): boolean {
+  if (err === null || typeof err !== 'object') return false;
+  const e = err as MaybePgError & { name?: unknown; query?: unknown; params?: unknown; severity?: unknown };
+  if (isWrapped(e)) return true;
+  return typeof e.code === 'string' && /^[0-9A-Z]{5}$/.test(e.code) && typeof e.severity === 'string';
+}
+
 export function describeDbError(err: unknown): string {
   if (err === null || typeof err !== 'object') return truncate(String(err));
   const outer = err as MaybePgError & { name?: unknown; query?: unknown; params?: unknown };

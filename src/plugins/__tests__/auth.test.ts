@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyBody } from '../../lib/http/__tests__/legacy-body';
 
 vi.mock('../../lib/redis', async () => {
   const { RedisFake } = await import('../../lib/__tests__/redis-fake');
@@ -71,7 +72,7 @@ describe('authenticate — HMAC', () => {
     const signed = '{"a":1}';
     const res = await build().inject({ method: 'POST', url: '/v1/notify', payload: '{ "a": 1 }', headers: { ...json, ...hmacHeaders({ method: 'POST', url: '/v1/notify', body: signed }) } });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: 'Invalid signature' });
+    expect(legacyBody(res.json())).toEqual({ error: 'Invalid signature' });
   });
 
   it('verifies a non-ASCII body signed over its UTF-8 bytes, with a charset content type', async () => {
@@ -97,7 +98,7 @@ describe('authenticate — HMAC', () => {
     expect(legacy.statusCode).toBe(200);
     const v1 = await build().inject({ method: 'POST', url: '/v1/notify', payload: '{}', headers: { ...json, ...hmacHeaders({ method: 'POST', url: '/v1/notify', version: 'v1' }) } });
     expect(v1.statusCode).toBe(401);
-    expect(v1.json()).toEqual({ error: 'Signature version not accepted' });
+    expect(legacyBody(v1.json())).toEqual({ error: 'Signature version not accepted' });
   });
 
   it('does not burn the nonce on a bad signature; a replay of a good one is rejected', async () => {
@@ -105,9 +106,9 @@ describe('authenticate — HMAC', () => {
     const body = '{}';
     const good = hmacHeaders({ method: 'POST', url: '/v1/notify', body, nonce: 'fixed-nonce' });
     const bad = { ...good, 'x-ns-signature': 'v2=' + '0'.repeat(64) };
-    expect((await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...bad } })).json()).toEqual({ error: 'Invalid signature' });
+    expect(legacyBody((await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...bad } })).json())).toEqual({ error: 'Invalid signature' });
     expect((await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...good } })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...good } })).json()).toEqual({ error: 'Replay detected' });
+    expect(legacyBody((await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...good } })).json())).toEqual({ error: 'Replay detected' });
   });
 
   it.each([
@@ -121,14 +122,14 @@ describe('authenticate — HMAC', () => {
     for (const k of Object.keys(headers)) if (headers[k] === undefined) delete headers[k];
     const res = await build().inject({ method: 'POST', url: '/v1/notify', payload: '{}', headers });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error });
+    expect(legacyBody(res.json())).toEqual({ error });
   });
 
   it('a sending key gets 403 on an admin route; an admin key passes', async () => {
     const body = '{}';
     const send = await build().inject({ method: 'POST', url: '/v1/admin/templates', payload: body, headers: { ...json, ...hmacHeaders({ method: 'POST', url: '/v1/admin/templates', body }) } });
     expect(send.statusCode).toBe(403);
-    expect(send.json()).toEqual({ error: 'Insufficient scope', required: 'templates:admin' });
+    expect(legacyBody(send.json())).toEqual({ error: 'Insufficient scope', required: 'templates:admin' });
     const admin = await build().inject({ method: 'POST', url: '/v1/admin/templates', payload: body, headers: { ...json, ...hmacHeaders({ method: 'POST', url: '/v1/admin/templates', body, key: 'admin', secret: 'admin-secret' }) } });
     expect(admin.statusCode).toBe(200);
   });
@@ -156,7 +157,7 @@ describe('authenticate — bearer', () => {
     bearer.verifyBearer.mockResolvedValueOnce({ ok: false, status: 503, error: 'Auth service unavailable' });
     const res = await build().inject({ method: 'GET', url: '/providers', headers: { authorization: 'Bearer abc' } });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'Auth service unavailable' });
+    expect(legacyBody(res.json())).toEqual({ error: 'Auth service unavailable' });
   });
 
   it.each([
@@ -165,20 +166,20 @@ describe('authenticate — bearer', () => {
   ])('rejects %j', async (headers, error) => {
     const res = await build().inject({ method: 'GET', url: '/providers', headers });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error });
+    expect(legacyBody(res.json())).toEqual({ error });
   });
 
   it('rejects bearer when bearer auth is off', async () => {
     bearer.bearerConfig.mockReturnValueOnce(null as never);
     const res = await build().inject({ method: 'GET', url: '/providers', headers: { authorization: 'Bearer abc' } });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: 'Bearer auth not enabled' });
+    expect(legacyBody(res.json())).toEqual({ error: 'Bearer auth not enabled' });
   });
 
   it('rejects a request carrying both credential types', async () => {
     const res = await build().inject({ method: 'GET', url: '/providers', headers: { authorization: 'Bearer abc', ...hmacHeaders({ method: 'GET', url: '/providers' }) } });
     expect(res.statusCode).toBe(401);
-    expect(res.json()).toEqual({ error: 'Ambiguous credentials' });
+    expect(legacyBody(res.json())).toEqual({ error: 'Ambiguous credentials' });
     expect(bearer.verifyBearer).not.toHaveBeenCalled();
   });
 });
@@ -284,5 +285,64 @@ describe('raw JSON body parser', () => {
     app.post('/raw', async (req) => ({ raw: req.rawBody?.toString('utf8'), parsed: req.body }));
     const res = await app.inject({ method: 'POST', url: '/raw', payload: '{ "a" : 1 }', headers: json });
     expect(res.json()).toEqual({ raw: '{ "a" : 1 }', parsed: { a: 1 } });
+  });
+});
+
+describe('authenticate — with the API standard (problem+json, request id, trace)', () => {
+  async function standardApp(lines: string[]) {
+    const { registerApiStandard, serverOptions } = await import('../../lib/http/standard');
+    const app = Fastify(serverOptions({ level: 'info', stream: { write: (l: string) => void lines.push(l) } }));
+    registerRawJsonBody(app);
+    registerApiStandard(app);
+    const echo = async (req: any) => ({ principal: { kind: req.principal.kind, id: req.principal.id }, raw: req.rawBody.toString('utf8') });
+    app.post('/v1/notify', { preHandler: authenticate({ scope: 'notify:send' }) }, echo);
+    app.post('/v1/admin/templates', { preHandler: authenticate({ scope: 'templates:admin' }) }, echo);
+    return app;
+  }
+  const traced = { 'x-request-id': 'rid-auth', traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01' };
+
+  it('HMAC v2 still verifies over the exact bytes with request id and trace headers present', async () => {
+    const body = '{ "a" : 1 }';
+    const res = await (await standardApp([])).inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...traced, ...hmacHeaders({ method: 'POST', url: '/v1/notify', body }) } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ principal: { kind: 'hmac', id: 'sender' }, raw: body });
+    expect(res.headers['x-request-id']).toBe('rid-auth');
+  });
+
+  it('401 and 403 are problem+json that still carry error and message', async () => {
+    const app = await standardApp([]);
+    const body = '{}';
+    const bad = await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, ...traced, ...hmacHeaders({ method: 'POST', url: '/v1/notify', body, secret: 'wrong' }) } });
+    expect(bad.statusCode).toBe(401);
+    expect(bad.headers['content-type']).toMatch(/^application\/problem\+json/);
+    expect(bad.json()).toEqual({
+      type: 'https://docs.bluedotseconomy.org/errors/invalid-signature',
+      title: 'Unauthorized',
+      status: 401,
+      detail: 'Invalid signature',
+      code: 'INVALID_SIGNATURE',
+      request_id: 'rid-auth',
+      error: 'Invalid signature',
+      message: 'Invalid signature',
+    });
+    const scope = await app.inject({ method: 'POST', url: '/v1/admin/templates', payload: body, headers: { ...json, ...hmacHeaders({ method: 'POST', url: '/v1/admin/templates', body }) } });
+    expect(scope.statusCode).toBe(403);
+    expect(scope.json()).toMatchObject({ status: 403, code: 'INSUFFICIENT_SCOPE', error: 'Insufficient scope', message: 'Insufficient scope', required: 'templates:admin' });
+    expect(scope.json().request_id).toBe(scope.headers['x-request-id']);
+    bearer.verifyBearer.mockResolvedValueOnce({ ok: false, status: 503, error: 'Auth service unavailable' });
+    const down = await app.inject({ method: 'POST', url: '/v1/notify', payload: body, headers: { ...json, authorization: 'Bearer a.b.c' } });
+    expect(down.statusCode).toBe(503);
+    expect(down.json()).toMatchObject({ status: 503, error: 'Auth service unavailable', message: 'Auth service unavailable', code: 'AUTH_SERVICE_UNAVAILABLE' });
+  });
+
+  it('logs neither the bearer token nor the HMAC headers', async () => {
+    const lines: string[] = [];
+    const app = await standardApp(lines);
+    await app.inject({ method: 'POST', url: '/v1/notify', payload: '{}', headers: { ...json, authorization: 'Bearer secret.jwt.value' } });
+    const sig = hmacHeaders({ method: 'POST', url: '/v1/notify', body: '{}', secret: 'wrong' });
+    await app.inject({ method: 'POST', url: '/v1/notify', payload: '{}', headers: { ...json, ...sig } });
+    const out = lines.join('');
+    expect(out).toContain('"reqId"');
+    for (const leak of ['secret.jwt.value', sig['x-ns-signature'], sig['x-ns-nonce']]) expect(out).not.toContain(leak);
   });
 });

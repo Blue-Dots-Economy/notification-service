@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import { sendProblem } from '../lib/http/problem';
 import * as queue from '../lib/queue';
 import { renderPrometheus } from '../lib/metrics';
 import { authenticate } from '../plugins/auth';
@@ -15,7 +16,7 @@ export async function metricsRoutes(app: FastifyInstance) {
       });
     } catch (err: any) {
       req.log.error('Failed to fetch queue metrics:', err?.message || 'Unknown');
-      return reply.code(500).send({ error: 'Failed to fetch metrics' });
+      return sendProblem(reply, 500, { error: 'Failed to fetch metrics' });
     }
   });
 

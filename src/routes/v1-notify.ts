@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { z } from 'zod';
+import { sendProblem, sendValidationProblem } from '../lib/http/problem';
 import type { Job } from 'src/types';
 import { recordAcceptedMany } from '../lib/audit/store';
 import { toAcceptedRecord } from '../lib/audit/redact';
@@ -81,14 +81,14 @@ export async function v1NotifyRoutes(app: FastifyInstance) {
     bodyLimit: notifyBodyLimitBytes(),
     handler: async (req: FastifyRequest, reply: FastifyReply) => {
       const parsed = V1NotifySchema.safeParse(req.body);
-      if (!parsed.success) return reply.code(400).send(z.formatError(parsed.error));
+      if (!parsed.success) return sendValidationProblem(reply, parsed.error);
       const body = parsed.data;
 
       let network: string;
       try {
         network = currentNetwork();
       } catch (e) {
-        if (e instanceof NetworkNotConfigured) return reply.code(503).send({ error: 'network_not_configured' });
+        if (e instanceof NetworkNotConfigured) return sendProblem(reply, 503, { error: 'network_not_configured' });
         throw e;
       }
       const priority = PRIORITY_MAP[body.priority];
@@ -102,12 +102,12 @@ export async function v1NotifyRoutes(app: FastifyInstance) {
         } catch (err) {
           // Nothing was claimed (or the claim is unknown), so there is nothing to release.
           req.log.error({ err: describeDbError(err) }, 'idempotency claim failed; refusing send');
-          return reply.code(503).send({ error: 'idempotency_store_unavailable' });
+          return sendProblem(reply, 503, { error: 'idempotency_store_unavailable' });
         }
         if (claim.status === 'replay') return reply.code(200).send(claim.response);
-        if (claim.status === 'in_progress') return reply.code(409).send({ error: 'idempotency_in_progress' });
+        if (claim.status === 'in_progress') return sendProblem(reply, 409, { error: 'idempotency_in_progress' });
         if (claim.status === 'priority_mismatch')
-          return reply.code(409).send({ error: 'idempotency_key_priority_mismatch' });
+          return sendProblem(reply, 409, { error: 'idempotency_key_priority_mismatch' });
         releaseOnce = () => releaseIdempotency(network, body.idempotency_key!, priority);
       } else {
         const key = fallbackKey(body);
@@ -116,9 +116,9 @@ export async function v1NotifyRoutes(app: FastifyInstance) {
           fresh = await dedupe(key, FALLBACK_TTL_S);
         } catch (err) {
           req.log.error({ err: describeDbError(err) }, 'duplicate guard failed; refusing send');
-          return reply.code(503).send({ error: 'idempotency_store_unavailable' });
+          return sendProblem(reply, 503, { error: 'idempotency_store_unavailable' });
         }
-        if (!fresh) return reply.code(409).send({ error: 'duplicate-fallback' });
+        if (!fresh) return sendProblem(reply, 409, { error: 'duplicate-fallback' });
         releaseOnce = () =>
           releaseDedupe(key).catch((e) => req.log.error({ err: (e as Error)?.message ?? String(e) }, 'dedupe release failed'));
       }
@@ -135,15 +135,14 @@ export async function v1NotifyRoutes(app: FastifyInstance) {
           plan = await planSend(body);
         } catch (e) {
           await release();
-          if (e instanceof RangeError) return reply.code(400).send({ error: 'invalid_deadline', message: e.message });
-          if (e instanceof StoreUnavailable) return reply.code(503).send({ error: 'template store unavailable' });
+          if (e instanceof RangeError) return sendProblem(reply, 400, { error: 'invalid_deadline', message: e.message });
+          if (e instanceof StoreUnavailable) return sendProblem(reply, 503, { error: 'template store unavailable' });
           if (e instanceof SendError) {
             await metrics.incr('ns_send_rejected_total', { kind: e.kind, code: e.code });
-            return reply.code(422).send({
+            return sendProblem(reply, 422, {
               error: e.code,
-              kind: e.kind,
               message: e.message,
-              ...(e.details ? { details: e.details } : {}),
+              extra: { kind: e.kind, ...(e.details ? { details: e.details } : {}) },
             });
           }
           throw e;
@@ -166,7 +165,7 @@ export async function v1NotifyRoutes(app: FastifyInstance) {
           } catch (err) {
             req.log.error({ err: describeDbError(err), event: eventId }, 'v1 audit insert failed; refusing send');
             await release();
-            return reply.code(503).send({ error: 'audit store unavailable' });
+            return sendProblem(reply, 503, { error: 'audit store unavailable' });
           }
           try {
             await pushManyToPriority(jobs);

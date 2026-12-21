@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyBody } from '../../lib/http/__tests__/legacy-body';
 
 // Route scopes are pinned in src/__tests__/route-scopes.test.ts.
 vi.mock('../../plugins/auth', () => ({
@@ -38,7 +39,7 @@ describe('GET /v1/admin/export', () => {
     exp.exportCatalogue.mockImplementation(async () => { throw new NetworkNotConfigured(); });
     const res = await (await build()).inject({ method: 'GET', url: '/v1/admin/export' });
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'network_not_configured' });
+    expect(legacyBody(res.json())).toEqual({ error: 'network_not_configured' });
   });
 
   it('answers 422 export_invalid naming paths when the store does not fit the catalogue format', async () => {
@@ -47,6 +48,6 @@ describe('GET /v1/admin/export', () => {
     });
     const res = await (await build()).inject({ method: 'GET', url: '/v1/admin/export' });
     expect(res.statusCode).toBe(422);
-    expect(res.json()).toEqual({ error: 'export_invalid', message: 'export does not fit the catalogue format at: templates' });
+    expect(legacyBody(res.json())).toEqual({ error: 'export_invalid', message: 'export does not fit the catalogue format at: templates' });
   });
 });

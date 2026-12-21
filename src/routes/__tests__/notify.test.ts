@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { legacyBody } from '../../lib/http/__tests__/legacy-body';
 
 // Auth, dedupe and Redis each have their own tests; this file is about what the
 // /notify route accepts and — crucially — what it refuses to enqueue.
@@ -202,7 +203,7 @@ describe('/notify audit', () => {
     recordAccepted.mockRejectedValueOnce(new Error('db down'));
     const res = await signedNotify(body());
     expect(res.statusCode).toBe(503);
-    expect(res.json()).toEqual({ error: 'audit store unavailable', enqueued: false });
+    expect(legacyBody(res.json())).toEqual({ error: 'audit store unavailable', enqueued: false });
     expect(pushOther).not.toHaveBeenCalled();
   });
 

@@ -10,6 +10,7 @@ import { TemplateError } from '../lib/templates/errors';
 import { principalLabel } from '../lib/auth/principal';
 import { authenticate } from '../plugins/auth';
 import { sendAdminError } from './admin-errors';
+import { sendValidationProblem } from '../lib/http/problem';
 import { clearResolveCache } from '../lib/send/resolver-cache';
 
 const ListQuery = z.object({
@@ -52,7 +53,7 @@ export async function adminTemplateRoutes(app: FastifyInstance) {
 
   app.get('/v1/admin/templates', { preHandler }, async (req, reply) => {
     const q = ListQuery.safeParse(req.query);
-    if (!q.success) return reply.code(400).send(z.formatError(q.error));
+    if (!q.success) return sendValidationProblem(reply, q.error);
     try {
       const rows = await repo.listTemplates({ channel: q.data.channel, templateKey: q.data.template_key, status: q.data.status });
       return { templates: rows.map(serializeTemplate) };
@@ -61,14 +62,14 @@ export async function adminTemplateRoutes(app: FastifyInstance) {
 
   app.get('/v1/admin/templates/:id', { preHandler }, async (req, reply) => {
     const p = IdParams.safeParse(req.params);
-    if (!p.success) return reply.code(400).send(z.formatError(p.error));
+    if (!p.success) return sendValidationProblem(reply, p.error);
     try { return serializeTemplate(await repo.getTemplate(p.data.id)); }
     catch (err) { return sendAdminError(reply, err); }
   });
 
   app.post('/v1/admin/templates', { preHandler }, async (req, reply) => {
     const b = CreateSchema.safeParse(req.body);
-    if (!b.success) return reply.code(400).send(z.formatError(b.error));
+    if (!b.success) return sendValidationProblem(reply, b.error);
     const { channel, template_key, locale, ...rest } = b.data;
     try {
       const row = await repo.createTemplateDraft(
@@ -82,15 +83,15 @@ export async function adminTemplateRoutes(app: FastifyInstance) {
   app.patch('/v1/admin/templates/:id', { preHandler }, async (req, reply) => {
     const p = IdParams.safeParse(req.params);
     const b = PatchSchema.safeParse(req.body);
-    if (!p.success) return reply.code(400).send(z.formatError(p.error));
-    if (!b.success) return reply.code(400).send(z.formatError(b.error));
+    if (!p.success) return sendValidationProblem(reply, p.error);
+    if (!b.success) return sendValidationProblem(reply, b.error);
     try { return serializeTemplate(await repo.updateTemplateDraft(p.data.id, toPatch(b.data))); }
     catch (err) { return sendAdminError(reply, err); }
   });
 
   app.post('/v1/admin/templates/:id/publish', { preHandler }, async (req, reply) => {
     const p = IdParams.safeParse(req.params);
-    if (!p.success) return reply.code(400).send(z.formatError(p.error));
+    if (!p.success) return sendValidationProblem(reply, p.error);
     try {
       const row = await repo.publishTemplate(p.data.id, principalLabel(req.principal));
       clearResolveCache(); // this pod sees the change now; others within the cache TTL
@@ -100,7 +101,7 @@ export async function adminTemplateRoutes(app: FastifyInstance) {
 
   app.post('/v1/admin/templates/:id/retire', { preHandler }, async (req, reply) => {
     const p = IdParams.safeParse(req.params);
-    if (!p.success) return reply.code(400).send(z.formatError(p.error));
+    if (!p.success) return sendValidationProblem(reply, p.error);
     try {
       const row = await repo.retireTemplate(p.data.id);
       clearResolveCache(); // this pod sees the change now; others within the cache TTL
@@ -111,8 +112,8 @@ export async function adminTemplateRoutes(app: FastifyInstance) {
   app.post('/v1/admin/templates/:id/preview', { preHandler }, async (req, reply) => {
     const p = IdParams.safeParse(req.params);
     const b = PreviewBody.safeParse(req.body ?? {});
-    if (!p.success) return reply.code(400).send(z.formatError(p.error));
-    if (!b.success) return reply.code(400).send(z.formatError(b.error));
+    if (!p.success) return sendValidationProblem(reply, p.error);
+    if (!b.success) return sendValidationProblem(reply, b.error);
     try {
       const t = await repo.getTemplate(p.data.id);
       const vendor = channelVendor(t.channel);
