@@ -236,7 +236,7 @@ async function recoverBatch(p: {
     if (toAbandon.length > 0) {
       await q(
         `UPDATE delivery_attempt
-            SET status = 'failed', status_rank = $3, error = $4, completed_at = now(), updated_at = now()
+            SET status = 'failed', status_rank = $3, error = $4, job = NULL, completed_at = now(), updated_at = now()
           WHERE id = ANY($1::uuid[]) AND created_at = ANY($2::timestamptz[])`,
         [toAbandon.map((r) => r.id), toAbandon.map((r) => r.created_at), ATTEMPT_RANK.failed, ABANDONED_ERROR],
       );
@@ -322,6 +322,7 @@ const MARKER_STATUS = { sent: 'sent', failed: 'failed', expired: 'expired' } as 
 /**
  * Record the state the worker marked on the attempt, instead of re-sending.
  * The event is rolled up afterwards, by the caller, from all its attempts.
+ * Every marker fate is `sent` or later, so the job copy is dropped.
  */
 async function stampFromMarker(q: Query, row: Candidate, marker: AttemptMarker): Promise<void> {
   const status = MARKER_STATUS[marker.fate as keyof typeof MARKER_STATUS] ?? 'failed';
@@ -329,7 +330,7 @@ async function stampFromMarker(q: Query, row: Candidate, marker: AttemptMarker):
   await q(
     `UPDATE delivery_attempt
         SET status = $3, status_rank = $4, attempt_no = $5,
-            error = $6, completed_at = ${terminal ? 'now()' : 'NULL'}, updated_at = now()
+            error = $6, job = NULL, completed_at = ${terminal ? 'now()' : 'NULL'}, updated_at = now()
       WHERE id = $1 AND created_at = $2`,
     [row.id, row.created_at, status, ATTEMPT_RANK[status], marker.attemptNo, terminal ? `${status} (recorded by attempt marker)` : null],
   );

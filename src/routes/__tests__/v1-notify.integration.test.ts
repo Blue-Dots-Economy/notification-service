@@ -32,6 +32,7 @@ const { createTemplateDraft, publishTemplate } = await import('../../lib/templat
 const { createPolicyDraft, publishPolicy } = await import('../../lib/policies/repo');
 const { clearResolveCache } = await import('../../lib/send/resolver-cache');
 const { popFrom, QUEUE_KEYS } = await import('../../lib/queue');
+const { maskRecipient } = await import('../../lib/audit/recipient');
 const { processJob } = await import('../../lib/worker');
 const { v1NotifyRoutes } = await import('../v1-notify');
 
@@ -107,8 +108,9 @@ describe('POST /v1/notify end to end', () => {
     expect(event).toMatchObject({ delivery_mode: 'single', status: 'sent' });
     // A template_key send: the template is the event's identity; no event type, no domain sent.
     expect(event).toMatchObject({ event_type: null, domain: null, template_key: 'login_otp' });
-    expect(event.payload).toMatchObject({ to: { phone: PHONE }, variable_names: ['message'] });
+    expect(event.payload).toMatchObject({ to: { phone: maskRecipient(PHONE) }, variable_names: ['message'] });
     expect(event.payload_text).not.toContain(OTP);
+    expect(event.payload_text).not.toContain(PHONE.slice(1));
   });
 
   it('answers a repeated idempotency key with the first response, queueing one job', async () => {

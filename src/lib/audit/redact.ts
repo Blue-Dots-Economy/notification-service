@@ -1,5 +1,6 @@
 import type { Job } from 'src/types';
 import type { AcceptedRecord } from './store';
+import { maskRecipients } from './recipient';
 import { decodedBase64Length } from '../providers/email/attachments';
 
 /**
@@ -48,7 +49,9 @@ export function toAcceptedRecord(job: Job, source: string): AcceptedRecord {
   if (!job.audit) throw new Error(`job ${job.job_id} has no audit ids`);
   const realtime =
     (job.audit.redactValues ?? job.priority === 'realtime') || isOtpTemplate(job.template_id);
-  const to = job.audit.recipients ?? job.to;
+  // Masked here so every writer of the event row writes the same value. The
+  // job copy below keeps the full recipient: recovery re-sends from it.
+  const to = maskRecipients(job.audit.recipients ?? job.to);
   // References (key, version, locale), never content values: recorded on redacted sends too.
   const contentRefs =
     job.audit.contentRefs && Object.keys(job.audit.contentRefs).length ? { content_refs: job.audit.contentRefs } : {};
@@ -73,5 +76,21 @@ export function toAcceptedRecord(job: Job, source: string): AcceptedRecord {
         },
     job: realtime ? undefined : (job as unknown as Record<string, unknown>),
     recoverable: !realtime,
+    recipients: recipientStrings(job),
   };
+}
+
+/** Every recipient string a job carries, so stored error text can be scrubbed of them. */
+export function recipientStrings(job: Job): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === 'string' && v !== '') out.add(v);
+    else if (Array.isArray(v)) v.forEach(add);
+  };
+  add(job.to);
+  for (const v of Object.values(job.audit?.recipients ?? {})) add(v);
+  for (const d of job.v1?.deliveries ?? []) add(d.to);
+  add(job.v1?.email?.cc);
+  add(job.v1?.email?.replyTo);
+  return [...out];
 }

@@ -20,6 +20,7 @@ services:
       DATABASE_USER: notification
       DATABASE_PASSWORD: notification
       DATABASE_SSL: disable
+      NS_RECIPIENT_HASH_KEY: ${NS_RECIPIENT_HASH_KEY}
       #Providers
       SMTP_AWS_SES: ${SMTP_AWS_SES}
       AWS_REGION: ${AWS_REGION}

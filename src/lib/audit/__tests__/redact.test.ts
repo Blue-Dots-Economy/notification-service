@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Job } from 'src/types';
 import { isOtpTemplate, toAcceptedRecord } from '../redact';
+import { maskRecipient } from '../recipient';
+
+const PHONE_MASKED = maskRecipient('+919999999999');
 
 const ids = { eventId: 'e', attemptId: 'a', createdAt: '2026-10-04T00:00:00.000Z', correlationId: 'c' };
 
@@ -12,7 +15,7 @@ describe('toAcceptedRecord', () => {
     };
     const rec = toAcceptedRecord(job, 'keycloak');
     expect(JSON.stringify(rec)).not.toContain('123456');
-    expect(rec.payload).toEqual({ to: '+919999999999', variable_names: ['message'] });
+    expect(rec.payload).toEqual({ to: PHONE_MASKED, variable_names: ['message'] });
     expect(rec.job).toBeUndefined();
     expect(rec.recoverable).toBe(false);
   });
@@ -22,7 +25,7 @@ describe('toAcceptedRecord', () => {
       job_id: 'j', channel: 'sms', priority: 'realtime', to: '+919999999999',
       template_id: 't', variables: {}, audit: { ...ids, redactValues: true, variableNames: ['message'] },
     };
-    expect(toAcceptedRecord(job, 's').payload).toEqual({ to: '+919999999999', variable_names: ['message'] });
+    expect(toAcceptedRecord(job, 's').payload).toEqual({ to: PHONE_MASKED, variable_names: ['message'] });
   });
 
   it('keeps the full job for a normal job so it can be recovered', () => {
@@ -46,7 +49,7 @@ describe('toAcceptedRecord — sticky redaction', () => {
     };
     const rec = toAcceptedRecord(job, 'worker');
     expect(JSON.stringify(rec)).not.toContain('482913');
-    expect(rec.payload).toEqual({ to: '+919999999999', variable_names: ['message'] });
+    expect(rec.payload).toEqual({ to: PHONE_MASKED, variable_names: ['message'] });
     expect(rec.job).toBeUndefined();
     expect(rec.recoverable).toBe(false);
   });
@@ -124,7 +127,7 @@ describe('toAcceptedRecord — content refs', () => {
       job_id: 'j', channel: 'sms', priority: 'realtime', to: '+919999999999',
       template_id: 't', variables: {}, audit: { ...ids, redactValues: true, variableNames: ['tnc_url'], contentRefs: refs },
     };
-    expect(toAcceptedRecord(redacted, 's').payload).toEqual({ to: '+919999999999', variable_names: ['tnc_url'], content_refs: refs });
+    expect(toAcceptedRecord(redacted, 's').payload).toEqual({ to: PHONE_MASKED, variable_names: ['tnc_url'], content_refs: refs });
     const normal: Job = {
       job_id: 'j', channel: 'sms', priority: 'other', to: '+919999999999',
       template_id: 't', variables: { tnc_url: 'https://example.org/tnc' }, audit: { ...ids, redactValues: false, contentRefs: refs },
@@ -160,5 +163,53 @@ describe('toAcceptedRecord — event identity', () => {
     expect(toAcceptedRecord(job, 's')).toMatchObject({ eventType: null, domain: null, templateKey: 'login_otp' });
     const withDomain: Job = { ...job, audit: { ...ids, domain: 'seeker' } };
     expect(toAcceptedRecord(withDomain, 's')).toMatchObject({ eventType: null, domain: 'seeker', templateKey: 'login_otp' });
+  });
+});
+
+describe('toAcceptedRecord — recipients are masked', () => {
+  const phone = '+919812345678';
+  const email = 'asha@example.in';
+  const v1Audit = { ...ids, recipients: { email, phone } };
+
+  it.each([
+    ['not redacted', false],
+    ['redacted', true],
+  ])('a v1 send keeps only the hash and display form of each contact (%s)', (_label, redactValues) => {
+    const job: Job = {
+      job_id: 'j', channel: 'sms', priority: 'other', to: phone, template_id: 't',
+      variables: { name: 'Asha' }, audit: { ...v1Audit, redactValues },
+    };
+    const rec = toAcceptedRecord(job, 's');
+    expect(rec.payload.to).toEqual({ email: maskRecipient(email), phone: maskRecipient(phone) });
+    expect(JSON.stringify(rec.payload)).not.toContain('9812345678');
+    expect(JSON.stringify(rec.payload)).not.toContain(email);
+  });
+
+  it('a legacy string recipient becomes one masked object', () => {
+    const job: Job = { job_id: 'j', channel: 'email', priority: 'other', to: email, template_id: 'basic_email', variables: {}, audit: ids };
+    expect(toAcceptedRecord(job, 's').payload.to).toEqual({ hash: expect.stringMatching(/^hmac-sha256:/), masked: 'a***@example.in' });
+  });
+
+  it('a legacy array recipient becomes an array of masked objects', () => {
+    const job = { job_id: 'j', channel: 'email', priority: 'other', to: [email, 'b@x.in'], template_id: 'basic_email', variables: {}, audit: ids } as unknown as Job;
+    expect(toAcceptedRecord(job, 's').payload.to).toEqual([maskRecipient(email), maskRecipient('b@x.in')]);
+  });
+
+  it('the job copy keeps the full recipient (recovery re-sends it)', () => {
+    const job: Job = { job_id: 'j', channel: 'sms', priority: 'other', to: phone, template_id: 't', variables: {}, audit: v1Audit };
+    const rec = toAcceptedRecord(job, 's');
+    expect(rec.job).toMatchObject({ to: phone });
+  });
+
+  it('lists every recipient string of the job, for scrubbing stored errors', () => {
+    const job = {
+      job_id: 'j', channel: 'email', priority: 'other', to: email, template_id: 't', variables: {}, audit: v1Audit,
+      v1: {
+        mode: 'all', index: 0,
+        deliveries: [{ channel: 'email', to: email }, { channel: 'sms', to: phone }],
+        email: { cc: ['cc@x.in'], replyTo: 'reply@x.in' },
+      },
+    } as unknown as Job;
+    expect(new Set(toAcceptedRecord(job, 's').recipients)).toEqual(new Set([email, phone, 'cc@x.in', 'reply@x.in']));
   });
 });

@@ -36,7 +36,7 @@ This is a **Fastify notification service** that queues and asynchronously proces
 1. **API Server** (`src/server.ts`) — Listens on `SERVER_PORT` (default 3000)
    - Registers routes from `src/routes/`
    - Boot order: `loadSecrets` → migrations (advisory lock) → audit retention → partition maintenance →
-     `recoverLostJobs` → listen → fork worker. Nothing may touch a table before its migration
+     `recoverLostJobs` → recipient scrub (not awaited) → listen → fork worker. Nothing may touch a table before its migration
      lands, and recovery runs before the worker drains so recovered jobs join the queue in order.
      A failed migration or invalid config exits non-zero; a failed **boot recovery does not** — it
      is logged and the periodic sweep (every 5 minutes) retries. Config validation
@@ -112,7 +112,7 @@ Postgres is the record of every send; Redis is only the dispatch queue. Code: `s
   `503 {"error": "audit store unavailable", "enqueued": false}`, and the dedupe claim is
   **released** so the caller's retry is accepted rather than answered as a duplicate.
 - **Realtime is queue-first.** The audit write is fire-and-forget so a slow database never delays
-  an OTP. It persists the recipient and variable **names only, never values**, and keeps no job
+  an OTP. It persists the masked recipient and variable **names only, never values**, and keeps no job
   copy, so realtime sends are **not recoverable** after a Redis loss (the user requests a new code).
 - **Redaction is sticky.** `/notify` sets `audit.redactValues` (true for realtime **or an OTP
   template**) on the job, and `toAcceptedRecord` keys on it, not on the current priority: a DLQ
@@ -211,6 +211,40 @@ move rows out of a default partition, and a row in the default for a future rang
 `partman.check_default(p_exact_count := false)`, logs a warning and sets
 `ns_partition_default_rows{parent}` (1 = non-empty); move the rows with
 `partman.partition_data_proc`.
+
+**Recipients on delivery records** (`src/lib/audit/recipient.ts`, `scrub.ts`). A record never keeps a
+full recipient once the send ends:
+- `notification_event.payload.to` is masked at accept, in `toAcceptedRecord`, so every writer of the
+  row writes the same value. Each address becomes `{hash, last4}` (phone, `***` + last 4 digits) or
+  `{hash, masked}` (email, `maskEmail`), where `hash` is `hmac-sha256:<hex>` of the normalised address
+  (email trimmed and lower-cased, phone digits and `+`) keyed by `NS_RECIPIENT_HASH_KEY`. The v1
+  `{email, phone}` shape, a legacy string and an array keep their outer shape. Support finds sends
+  to an address by computing its hash with the same key.
+- `delivery_attempt.job` (the full job, recipient included) is kept only while the attempt is open
+  (`status_rank` < 2): `upsertAttempt` stores NULL and clears it from `sent` on, and recovery's
+  marker and abandon writes clear it too. Recovery reads it only for `queued`/`dispatching` rows.
+  The full recipient also lives in the Redis queues and DLQ, which is why a DLQ replay still sends.
+- A stored `error` has every recipient of the job replaced by its display form before the 500-char cap.
+- **Sweep** (`scrubEndedRecords`): after boot recovery (not awaited) and every
+  `PARTITION_MAINTENANCE_INTERVAL_MS`. Masks any `payload.to` still holding a plain address (rows
+  from before masking, or from an older pod during rollout) and drops the job copy of any attempt at
+  rank ≥ 2 (a failed best-effort stamp), scrubbing its error with that job's recipients. Keyset
+  batches of 500 in primary-key order `(id, created_at)`, so a batch walks the partitions' PK
+  indexes (Merge Append) and stops at its LIMIT; a `created_at` order would seq-scan and sort every
+  partition per batch. One transaction per batch with `SET LOCAL statement_timeout = '60s'` and
+  `FOR UPDATE SKIP LOCKED`; idempotent; a failure is logged via `describeDbError` and never fails boot.
+  The selection (`UNMASKED_TO`) and `maskRecipients` must rewrite exactly the same shapes, or a row
+  is re-selected forever: change them together.
+- **Done key `ns:recipient-scrub:done`** (Redis, no TTL). Set when a full pass changes 0 rows **and**
+  started at least one `PARTITION_MAINTENANCE_INTERVAL_MS` after this process booted (so no pod on a
+  pre-masking build can still be writing); while it exists every sweep returns at once. Not a
+  `created_at` high-water mark: DLQ replay and retry rows reuse their event's old `created_at`.
+  **To force a re-run, `DEL ns:recipient-scrub:done`**; deleting it is always safe (it costs one
+  more pass, which skips clean rows). A Redis without its data simply sweeps again.
+- Lost `queued` rows (Recovery's known gap) never close, so they keep the job copy, and its full
+  recipient, until retention drops their partition.
+- Not masked: variable values of non-redacted sends (a template may carry an address as a
+  variable), a legacy `body`, and caller-chosen `correlation_id` / `idempotency_key` text.
 
 **Retention: `NS_AUDIT_RETENTION_DAYS`, default 90** (`src/lib/db/retention.ts`). Migration
 `drizzle/0005_audit_retention_90d.sql` set `retention = '90 days'` on `notification_event` and
@@ -667,7 +701,7 @@ sends enqueue first and write the audit row afterwards, so the audit write never
 reads Postgres only on a resolver-cache miss);
 normal and bulk record first and answer `503 audit store unavailable` if they cannot. The event
 payload records every contact point the request supplied (`to: {email, phone}`, via
-`audit.recipients`), recipients only, for redacted sends too.
+`audit.recipients`), each as a keyed hash and display form (see Persistence), for redacted sends too.
 
 **Deadline**, in order: request `deadline` (ISO-8601 with offset, in the future, at most 24 h ahead,
 else `400 invalid_deadline`) → the smallest `default_deadline_s` among the planned templates → for
@@ -784,6 +818,8 @@ Required for persistence and Redis:
 - `NS_AUDIT_RETENTION_DAYS` — optional, default 90; integer 31 to 3650 (invalid fails boot). Audit
   partitions older than this are dropped; effective retention is N to about N + 31 days because
   partitions are monthly. See Persistence.
+- `NS_RECIPIENT_HASH_KEY` — **required**, at least 32 characters (missing or short fails boot; never
+  logged). The key of the recipient hash on delivery records; see Persistence.
 - `RECOVERY_MAX_AGE_HOURS` — optional, default 24, positive integer (invalid fails boot). Open
   recoverable sends older than this are marked failed by recovery instead of sent late.
 
@@ -877,7 +913,7 @@ was fixed (#46).
 
 ## Testing Notes
 
-vitest 4, 870 unit tests across 58 files, plus 161 integration tests across 17 files. The unit suite runs in about a second because Redis
+vitest 4, 922 unit tests across 60 files, plus 172 integration tests across 18 files. The unit suite runs in about a second because Redis
 is a **fake** and Postgres is mocked, not containers.
 
 **Provider tests must mock `src/lib/metrics.ts`.** It imports `./redis`, which opens a real

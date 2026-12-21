@@ -19,7 +19,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     // Local integration runs use an unauthenticated dev Redis.
-    env: { REDIS_ALLOW_NO_AUTH: 'true' },
+    env: { REDIS_ALLOW_NO_AUTH: 'true', NS_RECIPIENT_HASH_KEY: 'test-recipient-hash-key-0123456789abcdef' },
     include: ['src/**/*.integration.test.ts'],
     fileParallelism: false,
   },
