@@ -9,8 +9,8 @@ const sms = vi.hoisted(() => ({
   sendRendered: vi.fn(async () => ({ ok: true as const })),
 }));
 vi.mock('../providers', () => ({
-  // The provider still names login_otp, so the old legacy branch would have sent it.
-  providers: { sms: { name: 'sms', vendor: 'msg91', renders: 'provider', templates: { login_otp: 'DLT-1' }, ...sms } },
+  // The provider still names the template, so the old legacy branch would have sent it.
+  providers: { sms: { name: 'sms', vendor: 'msg91', renders: 'provider', templates: { welcome_sms: 'DLT-1' }, ...sms } },
 }));
 
 const redis = (await import('../redis')).default;
@@ -28,7 +28,8 @@ const DLQ = 'queue:dlq';
 function legacyJob(): Job {
   return {
     job_id: randomUUID(), channel: 'sms', priority: 'other', to: '+911234567890',
-    template_id: 'login_otp', variables: { message: '1' },
+    // Not an OTP template: an OTP row keeps no job copy, so recovery could not re-queue it.
+    template_id: 'welcome_sms', variables: { message: '1' },
     audit: { eventId: randomUUID(), attemptId: randomUUID(), createdAt: new Date().toISOString(), correlationId: 'c' },
   };
 }

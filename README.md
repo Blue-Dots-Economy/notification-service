@@ -6,7 +6,7 @@ processed asynchronously by a worker.
 
 ## What It Does
 
-- Accepts notifications through one `POST /notify` API.
+- Accepts notifications through one `POST /v1/notify` API.
 - Supports provider-specific templates and variable schemas.
 - Exposes provider metadata with complete request payload examples.
 - Uses Redis lists for realtime and lower-priority work.
@@ -25,7 +25,7 @@ src/
 │  ├─ docs.ts                # Scalar docs and OpenAPI JSON
 │  ├─ health.ts              # /health/live and /health/ready
 │  ├─ metrics.ts             # Queue metrics route
-│  ├─ notify.ts              # Notification enqueue route
+│  ├─ v1-notify.ts           # Send API v1 route
 │  ├─ providers.ts           # Provider discovery routes
 │  └─ retry.ts               # Manual failed-job retry route
 ├─ lib/
@@ -126,8 +126,8 @@ is for local runs only).
 An invalid value in any of these exits the worker at boot rather than dropping jobs later. Urgent
 sends take the shared quota first, then the reserved share; normal and bulk use the shared quota only.
 
-A normal-priority `/notify` that cannot be recorded returns
-`503 {"error": "audit store unavailable", "enqueued": false}` and the dedupe
+A normal-priority `/v1/notify` that cannot be recorded returns
+`503 audit store unavailable` and the idempotency
 claim is released, so retrying the same request is accepted. Realtime sends
 are queued first and recorded best-effort (recipient and variable names only).
 If Redis loses its data, NS re-queues recoverable open sends from Postgres at
@@ -212,7 +212,6 @@ GET  /                    # Scalar API reference HTML
 GET  /openapi.json        # OpenAPI document
 GET  /health/live         # Liveness probe (no dependency checks)
 GET  /health/ready        # Readiness probe: Postgres and Redis (503 when either is down)
-POST /notify              # Enqueue a notification (legacy)
 POST /v1/notify           # Send API v1: policy-routed or template-key send
 GET  /providers           # List providers and complete payload examples
 GET  /providers/:name     # Find one provider by name
@@ -482,8 +481,7 @@ async function signedRequest(method, path, payload) {
 }
 ```
 
-The legacy `POST /notify` also accepts `v1=` signatures (`METHOD\npath\ntimestamp\nnonce`,
-no body digest) until the cutover release removes that route. Every other route needs `v2=`.
+Only `v2=` signatures are accepted. The legacy `POST /notify` and its `v1=` signatures were removed in #232.
 
 ### Keys and scopes
 
@@ -565,7 +563,7 @@ keys return `400`.
 | `priority` | `urgent`, `normal` (default) or `bulk` |
 | `idempotency_key` | 1-128 chars. A repeat returns `200` with the original response |
 | `deadline` | ISO-8601 with offset, in the future, at most 24 h ahead |
-| `cc`, `reply_to`, `attachments` | Email only. `attachments` items are `{filename, contentType, data}` (base64), with the `/notify` limits |
+| `cc`, `reply_to`, `attachments` | Email only. `attachments` items are `{filename, contentType, data}` (base64), with the attachment count and size limits below |
 | `correlation_id` | Optional, trimmed, at most 128 chars. Wins over the `x-correlation-id` header; blank falls back to the header, then the event id |
 
 | Status | Meaning |
@@ -590,71 +588,24 @@ deadline and idempotency rules.
 
 ## Queue A Notification
 
-```text
-POST /notify
-```
-
-Request body:
-
-```json
-{
-  "channel": "email",
-  "template_id": "basic_email",
-  "to": "user@example.com",
-  "priority": "realtime",
-  "variables": {
-    "fromName": "Notification Service",
-    "fromEmail": "no-reply@example.com",
-    "subject": "Welcome",
-    "html": "<h1>Hello</h1>",
-    "replyTo": "support@example.com"
-  },
-  "dedupe_id": "optional-client-id"
-}
-```
-
-Fields:
-
-- `channel`: provider name, such as `email`, `sms`, or `whatsapp`.
-- `template_id`: a public template key from the provider metadata, or — for
-  providers that accept raw provider-side ids (SMS; see "SMS Templates &
-  Variables" below) — a provider template id passed through verbatim.
-- `to`: recipient address or phone number.
-- `priority`: optional, either `realtime` or `other`; defaults to `other`.
-- `variables`: provider-specific variables validated by that provider schema.
-- `dedupe_id`: optional dedupe key, and the recommended one. Supplying it means
-  "send this message once": it is used verbatim, with a **1 hour** window, and a
-  suppressed repeat answers `200` with `reason: duplicate`. Without it the service
-  falls back to `channel:to:template_id:<sha256 of the rendered payload>` with a
-  **5 second** window, and a suppressed repeat answers `409`. The hash covers
-  `variables`, so the fallback only ever collapses a byte-identical resend — it
-  used to key on `channel:to:template_id` alone, which for a generic template such
-  as `basic_email` meant one email per recipient per window regardless of content.
-
-Response:
-
-```json
-{
-  "job_id": "uuid",
-  "enqueued": true
-}
-```
+Send with `POST /v1/notify` (see Send API v1 above). The legacy `POST /notify`
+(`template_id`, `dedupe_id`, `{job_id, enqueued}` response) was removed in #232 and
+now answers `404`.
 
 ### Email Attachments
 
-`channel=email` accepts an optional `variables.attachments` array:
+An email send (`template_key` with `channel: "email"`, or an `event_type` whose policy
+picks email) accepts an optional top-level `attachments` array:
 
 ```json
 {
-  "variables": {
-    "fromName": "Signals Support",
-    "fromEmail": "no-reply@example.com",
-    "subject": "Complaint from Asha",
-    "html": "<p>details</p>",
-    "attachments": [
-      { "filename": "evidence.png", "contentType": "image/png", "data": "<base64>" }
-    ]
-  }
+  "template_key": "basic_email",
+  "channel": "email",
+  "to": "asha@example.org",
+  "variables": { "subject": "Complaint from Asha", "html": "<p>details</p>" },
+  "attachments": [
+    { "filename": "evidence.png", "contentType": "image/png", "data": "<base64>" }
+  ]
 }
 ```
 
@@ -692,18 +643,18 @@ Operational notes:
   10 MB **after** base64 inflation, so ~7 MB of original file is the practical
   maximum regardless of configuration.
 
-If the request is a duplicate inside the dedupe window, **nothing is sent** — and
-the two cases are answered differently, because only one of them is intentional:
+### Duplicate sends
 
-```text
-POST /notify  with dedupe_id  ->  200  {"job_id":"uuid","enqueued":false,"reason":"duplicate"}
-POST /notify  without         ->  409  {"job_id":"uuid","enqueued":false,"reason":"duplicate-fallback"}
-```
+`POST /v1/notify` guards against repeats in one of two ways:
 
-The caller asked for suppression in the first case, so it is not an error. In the
-second nobody did, so it is a dropped message and the status code says so — a
-client that checks only `res.ok` would otherwise read it as a delivery. Either way
-the service logs a warning carrying the dedupe key.
+- **`idempotency_key`** — the caller promising "send this once". A repeat returns `200`
+  with the original response; a repeat while the first is still in flight is
+  `409 idempotency_in_progress`.
+- **No key** — a fallback key over the whole request, held for **5 seconds**. A repeat
+  inside that window is `409 duplicate-fallback`: nobody asked for suppression, so it is a
+  dropped message and the status code says so.
+
+If the record or enqueue fails, the claim is released so the caller's retry is accepted.
 
 ## Provider Discovery
 
@@ -727,11 +678,11 @@ These routes require authentication (any scope).
 
 Provider responses include:
 
-- `name`: provider channel name used in `/notify`.
+- `name`: provider channel name.
 - `templates`: public template keys mapped to provider template identifiers.
-- `template_payloads`: complete `/notify` payload examples per template.
+- `template_payloads`: payload examples per template.
 - `variables_schema`: JSON Schema for the `variables` object.
-- `notify_payload`: generic complete `/notify` payload shape for the provider.
+- `notify_payload`: generic payload shape for the provider.
 
 Example shape:
 
@@ -812,7 +763,7 @@ rather than falling back, because sending through the wrong vendor would use the
 wrong sender id and DLT entity. Both declare `name: 'sms'`, so the channel key,
 the rate-limit key and every caller are identical either way.
 
-The two are not the same shape, and it changes what a `/notify` call must carry:
+The two are not the same shape, and it changes what a send must carry:
 
 | | MSG91 Flow | Pinnacle JSON |
 | --- | --- | --- |
@@ -828,14 +779,14 @@ worker resolves `provider.bodies[key] ?? job.body`. So a **named** template
 (`login_otp`) carries its own body and needs no caller change; the existing OTP
 callers were untouched by the Pinnacle work. A **raw pass-through** id has no
 entry, so under Pinnacle its body must come from the caller's optional `body`
-field on `/notify`. See `example.env` for the `PINNACLE_*` keys (three are
+field. See `example.env` for the `PINNACLE_*` keys (three are
 required when `SMS_PROVIDER=pinnacle`, and a missing one fails the send
 permanently rather than retrying).
 
 **Muzztech (#214)** is a third vendor, `SMS_PROVIDER=muzztech`, shaped like
 Pinnacle (NS sends the final text plus the DLT template id) but **Send API v1
 only**: its templates live in the NS template registry with `provider:
-"muzztech"`, and a legacy `/notify` send fails permanently. It needs
+"muzztech"`, and a send without a registry template fails permanently. It needs
 `MUZZTECH_API_KEY` and a sender (the template's `sender_id`, else
 `MUZZTECH_SENDER_NAME`). Muzztech answers 200 for an unknown template id and
 fails it at delivery, so check its delivery status, not NS's "ok".
@@ -1050,4 +1001,4 @@ export const pushProvider: ProviderDefinition = {
 ```
 
 Provider folders are auto-loaded by `src/lib/providers/index.ts`. The provider
-name becomes the `channel` value for `/notify`.
+name becomes the `channel` value of its templates.

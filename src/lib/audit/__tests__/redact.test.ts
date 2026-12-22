@@ -46,7 +46,7 @@ describe('toAcceptedRecord — payload', () => {
       job_id: 'j', channel: 'sms', priority: 'other', to: '+919999999999',
       template_id: 't', variables: { name: 'A' }, body: 'Hi {{name}}', audit: ids,
     } as unknown as Job;
-    expect(toAcceptedRecord(job, 's').payload).toEqual({ to: '+919999999999', variables: { name: 'A' } });
+    expect(toAcceptedRecord(job, 's').payload).toEqual({ to: PHONE_MASKED, variables: { name: 'A' } });
   });
 });
 
