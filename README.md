@@ -499,7 +499,7 @@ string is skipped with a boot warning naming its key id; any other malformed ent
 
 | Scope | Routes |
 |---|---|
-| `notify:send` | `POST /v1/notify`, `POST /notify` |
+| `notify:send` | `POST /v1/notify` |
 | `templates:admin` | `/v1/admin/templates*`, `/v1/admin/policies*`, `GET /v1/admin/export`, `POST /failed/retry` |
 | any authenticated | `GET /providers`, `GET /providers/:name`, `GET /metrics/queue` |
 
