@@ -1,0 +1,1 @@
+POST /notify api path removed without deprecation - #232: legacy send route retired; Signals and Keycloak send on POST /v1/notify (signals-dpg#1069, keycloak-otp-authenticator#9)

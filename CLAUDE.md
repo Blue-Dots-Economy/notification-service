@@ -47,7 +47,7 @@ This is a **Fastify notification service** that queues and asynchronously proces
      with its code (1 if it was killed by a signal), so the orchestrator restarts the pod: there
      is never a healthy-looking API queueing work that nothing drains.
 
-2. **Request Pipeline** (e.g., `POST /notify`)
+2. **Request Pipeline** (e.g., `POST /v1/notify`)
    - Authentication: bearer token or HMAC signature, plus route scope (`src/plugins/auth.ts`)
    - Payload validation via Zod schemas
    - Record in Postgres and enqueue to Redis (order depends on priority; see Persistence)
@@ -107,14 +107,14 @@ Postgres is the record of every send; Redis is only the dispatch queue. Code: `s
 (client, `migrate.ts`, `maintenance.ts`, `schema.ts`, `partitioned.ts`) and `src/lib/audit/`
 (`store.ts`, `stamp.ts`, `status.ts`, `redact.ts`, `recover.ts`).
 
-**`/notify` ordering.**
+**`/v1/notify` ordering.**
 - **Normal priority is record-before-queue.** If the record cannot be written the send is refused:
-  `503 {"error": "audit store unavailable", "enqueued": false}`, and the dedupe claim is
+  `503 audit store unavailable`, and the idempotency or duplicate claim is
   **released** so the caller's retry is accepted rather than answered as a duplicate.
 - **Realtime is queue-first.** The audit write is fire-and-forget so a slow database never delays
   an OTP. It persists the masked recipient and variable **names only, never values**, and keeps no job
   copy, so realtime sends are **not recoverable** after a Redis loss (the user requests a new code).
-- **Redaction is sticky.** `/notify` sets `audit.redactValues` (true for realtime **or an OTP
+- **Redaction is sticky.** `/v1/notify` sets `audit.redactValues` (true for realtime **or an OTP
   template**) on the job, and `toAcceptedRecord` keys on it, not on the current priority: a DLQ
   replay of an OTP as `other` still persists names only and no job copy. Jobs without the flag fall
   back to the priority. An OTP template (`isOtpTemplate`: `otp` as a whole token of the id, e.g.
@@ -187,7 +187,7 @@ else the latest attempt (open first, then most recently completed: attempts shar
   `dispatching` stays open until Redis restarts: (a) the worker dies between the `BRPOP` from a
   priority queue and the `dispatching` stamp (due retries are moved back onto those queues by the
   `moveDueRetries` Lua script, which claims and re-pushes atomically, so a crash loses only the one
-  job that was popped, never a batch); (b) the API dies between the `/notify` record insert and
+  job that was popped, never a batch); (b) the API dies between the `/v1/notify` record insert and
   the `LPUSH`. It is not swept by age because a `queued` row can legitimately wait in a queue or the
   retry set for a long time, so age is no proof of loss and re-queueing would double-send. Closing
   it needs a claim written atomically with the pop (e.g. `BLMOVE` into a processing list, or a
@@ -266,7 +266,7 @@ rollups and erasure tooling remain #65.
 
 ### Authentication
 
-One preHandler, `authenticate({ scope, legacyHmacV1? })` (`src/plugins/auth.ts`), guards every route except `GET /metrics`, `GET /health/live` and `GET /health/ready` (unauthenticated, content-free). A request carries **one** of two credential types:
+One preHandler, `authenticate({ scope })` (`src/plugins/auth.ts`), guards every route except `GET /metrics`, `GET /health/live` and `GET /health/ready` (unauthenticated, content-free). A request carries **one** of two credential types:
 
 - **HMAC v2** headers: `X-NS-Key`, `X-NS-Timestamp`, `X-NS-Nonce`, `X-NS-Signature: v2=<64 lowercase hex>`.
 - **Keycloak bearer token**: `Authorization: Bearer <jwt>`.
@@ -277,18 +277,17 @@ An `Authorization` header together with any of the four HMAC headers is `401 Amb
 ```
 METHOD\npath\ntimestamp\nnonce\nsha256(body)
 ```
-`path` is `req.url` including the query string. The digest is lowercase hex SHA-256 of the exact body bytes, or of the empty string when there is no body. The signature format is strict: `v1=` or `v2=` followed by 64 lowercase hex characters. Allowed clock skew is 30 s; a non-numeric timestamp is `401 Request expired`. The **signature is verified first, then the nonce is claimed** (`nonce:<keyId>:<nonce>`, `SET NX EX 60`), so `Replay detected` always means a correctly signed request seen twice.
+`path` is `req.url` including the query string. The digest is lowercase hex SHA-256 of the exact body bytes, or of the empty string when there is no body. The signature format is strict: `v2=` followed by 64 lowercase hex characters; anything else, including a retired `v1=` signature, is `401 Invalid signature`. Allowed clock skew is 30 s; a non-numeric timestamp is `401 Request expired`. The **signature is verified first, then the nonce is claimed** (`nonce:<keyId>:<nonce>`, `SET NX EX 60`), so `Replay detected` always means a correctly signed request seen twice.
 
 **Bodies.** JSON is the only accepted body type; any other content type is `415` before authentication runs, and every accepted body is covered by the v2 signature. A bodyless POST (publish, retire, `POST /failed/retry`) sends no `Content-Type`, or sends `{}` as JSON; an empty body declared as `application/json` is `400`. `registerRawJsonBody` (`src/plugins/raw-body.ts`) removes all default content-type parsers and installs one `application/json` parser that keeps the raw bytes on `req.rawBody` and then parses with Fastify's own JSON parser. The built-in parser is replaced because it hands over only the parsed object, and re-serialising an object does not reproduce the bytes the caller signed.
 
-**HMAC v1** (`METHOD\npath\ntimestamp\nonce`, no body digest) is accepted on legacy `POST /notify` only (`legacyHmacV1: true`), until the cutover release deletes that route. Every other route answers `401 Signature version not accepted` for `v1=`.
+**HMAC v1** and the legacy `POST /notify` were removed in #232; `POST /notify` is `404`.
 
 **Scopes.** Two scopes: `notify:send` and `templates:admin`. A route's scope is in its `authenticate` options; the table is pinned by `src/__tests__/route-scopes.test.ts`.
 
 | Route | Scope |
 | --- | --- |
 | `POST /v1/notify` | `notify:send` |
-| `POST /notify` (legacy; HMAC v1 or v2) | `notify:send` |
 | `/v1/admin/templates*`, `/v1/admin/policies*`, `GET /v1/admin/export` | `templates:admin` |
 | `POST /failed/retry` | `templates:admin` |
 | `GET /providers`, `GET /providers/:name`, `GET /metrics/queue` | any authenticated principal |
@@ -325,7 +324,7 @@ Providers are extensible implementations for different notification channels (em
 
 ```ts
 export const emailProvider: ProviderDefinition = {
-  name: 'email',                     // Channel name used in /notify requests
+  name: 'email',                     // Channel name (the `channel` of its templates)
   templates: { welcome: '...' },     // Public template keys → provider IDs
   allowRawTemplateId: false,         // optional; see below
   schema: z.object({ ... }),         // Zod schema for variables
@@ -339,8 +338,7 @@ export const emailProvider: ProviderDefinition = {
 Providers are auto-discovered and registered by `src/lib/providers/index.ts`. To add a provider, create a folder and export the definition, including `vendor` and `renders` (see README for full example).
 
 **`allowRawTemplateId` (raw template-id pass-through).** By default a `template_id`
-must name a key in the provider's `templates` map or `/notify` rejects it with a
-400. When `allowRawTemplateId: true`, an unknown `template_id` is passed through to
+must name a key in the provider's `templates` map or the send is rejected. When `allowRawTemplateId: true`, an unknown `template_id` is passed through to
 the provider verbatim — treated as a raw provider-side id the caller owns. SMS uses
 this: signalstack sends DLT-approved MSG91 flow ids directly, so only
 the legacy `login_otp` flow is named in its `templates` map. Email keeps the default
@@ -374,7 +372,7 @@ body text, and the worker resolves `provider.bodies[key] ?? job.body`. So a
 template the provider **names** (`login_otp`) carries its own body and needs no
 caller change — which is why the OTP callers (Keycloak, Signals guardian OTP)
 were untouched by the Pinnacle work. A **raw pass-through** id has no entry, so
-its body must come from the caller's optional `body` field on `/notify`.
+its body must come from the job's `body`.
 
 **`??`, never `||` — this one is load-bearing.** A *declared but blank* body
 (`bodies: { login_otp: '' }`, the state while a DLT approval is pending) is
@@ -401,22 +399,17 @@ are permanent; `EC1009`/`EC1010` and unrecognised codes still retry.
 
 ### Request Deduplication
 
-`/notify` deduplicates by a Redis `SET NX` key with a per-mode TTL (windows are
-**not** configurable). Two modes (`src/lib/dedupe_key.ts`, `src/routes/notify.ts`):
+`POST /v1/notify` (`src/routes/v1-notify.ts`) has two guards:
 
-- **Explicit `dedupe_id`** — the caller promising "send this once". Used verbatim
-  as the key, **1 hour** window. A suppressed repeat is a success with a reason:
-  `200 {"enqueued": false, "reason": "duplicate"}`.
-- **No `dedupe_id`** — fallback key `channel:to:template_id:<sha256 of the rendered
-  payload>` (the `channel:to:template_id` prefix stays in the clear so the key is
-  greppable; the digest carries message identity), **5 second** window. A suppressed
-  repeat is nobody's intent — a dropped message — so it answers
-  `409 {"enqueued": false, "reason": "duplicate-fallback"}`.
+- **`idempotency_key`** (`src/lib/send/idempotency.ts`) — urgent sends claim in Redis, normal and
+  bulk in the `idempotency_key` table (kept 90 days). A completed repeat returns the stored `200`
+  response; an in-flight repeat is `409 idempotency_in_progress`; the same key at another priority
+  is `409 idempotency_key_priority_mismatch`.
+- **No key** — `fallbackKey(body)` held by Redis `SET NX` for **5 seconds**. A repeat is
+  `409 duplicate-fallback`: a suppressed repeat nobody asked for is a dropped message.
 
-Hashing the whole payload is what makes the fallback message-identifying: keying on
-`channel:to:template_id` alone would collapse a generic template like `basic_email` to one
-email per recipient per window regardless of content.
-See README for the full request/response contract.
+Either claim is released when the send is refused (store unavailable, plan error, enqueue
+failure), so the caller's retry is accepted. The legacy `/notify` `dedupe_id` guard was removed in #232.
 
 ## Templates and policies
 
@@ -634,8 +627,8 @@ without a restart.
 
 Code: `src/routes/v1-notify.ts`, `src/lib/send/` (`request`, `plan`, `errors`, `idempotency`,
 `resolver-cache`), and the
-`job.v1` branch of `src/lib/worker.ts` (`processV1Job`, `failDelivery`, `fallThrough`). Legacy `/notify`
-is unchanged and stays until the cutover release.
+`job.v1` branch of `src/lib/worker.ts` (`processV1Job`, `failDelivery`, `fallThrough`). The legacy `/notify` route was removed in #232;
+a job without a `v1` plan (left in Redis from before the upgrade) is dead-lettered as `legacy_job_shape`.
 
 **Request** (`V1NotifySchema`, strict: unknown keys → `400`). Exactly one of `event_type` (a policy
 picks the channels) or `template_key`; `template_key` requires `channel`, `event_type` forbids it.
@@ -733,7 +726,7 @@ and recipient `domain` as sent, null when absent (never the policy's matched dom
 fell back to a network-wide policy still records the caller's domain). They ride on `job.audit`, so
 every writer of the row records the same values: the accepted insert, a worker upsert that lands
 first (urgent), a fall-through, a DLQ replay and a recovered job. `template_key` is the request's
-`template_key` (legacy `/notify`: its `template_id`) and is **null for event sends**: their templates
+`template_key` and is **null for event sends**: their templates
 are per delivery and live on `delivery_attempt.template_id`.
 
 **Response:** `202 {notification_event_id, correlation_id, status: "accepted", mode, deliveries:
@@ -743,7 +736,6 @@ are per delivery and live on `delivery_attempt.template_id`.
 
 **Routes** (`src/routes/`):
 - `docs.ts` — Scalar API reference and OpenAPI JSON
-- `notify.ts` — Enqueue notification endpoint (legacy)
 - `v1-notify.ts` — Send API v1 (see Send API v1)
 - `providers.ts` — Provider discovery endpoints
 - `metrics.ts` — Queue metrics endpoint (authenticated JSON) **and** `/metrics`,
@@ -767,7 +759,7 @@ are per delivery and live on `delivery_attempt.template_id`.
 - `utils/provider-docs.ts` — Provider schema/payload serialization
 
 **Other**:
-- `types/index.ts` — `NotifyRequest` and `Job`
+- `types/index.ts` — `Job` and `Priority`
 - `types/provider.ts` — `ProviderDefinition` interface
 
 **Tests** (`src/**/__tests__/`):
@@ -952,7 +944,7 @@ every retry sent eight times.
 A bulk send must not delay an OTP, and it must not exhaust the vendor quota an OTP needs. Three
 mechanisms (`src/lib/pools.ts`, `rate_limit.ts`, `deadline.ts`, `worker.ts`):
 
-**Split vendor quota.** Every send, from `/notify`, retries and DLQ replays alike, takes a token
+**Split vendor quota.** Every send, from `/v1/notify`, retries and DLQ replays alike, takes a token
 first. Each channel and vendor has two token buckets, `rl:<channel>:<vendor>:shared` and
 `rl:<channel>:<vendor>:reserved`. Urgent takes `shared` first, then `reserved`; normal and bulk
 take `shared` only, so they can never consume the reserve. A denied job is **deferred** back to
@@ -975,7 +967,7 @@ re-popping and re-denying in a tight loop. Every other outcome returns as before
 | `RATE_URGENT_SHARE` | `0.2` | Reserved fraction of rate and burst; `0 < share < 1` |
 | `RATE_LIMIT_DEFER_MS` | `250` | Deferral before jitter |
 | `PROVIDER_TIMEOUT_MS` | `10000` | Cap on every vendor call (HTTP, SMTP/SES, Pinnacle balance poll); a timeout is a retryable failure |
-| `URGENT_DEFAULT_DEADLINE_S` | `600` | Deadline the legacy `/notify` gives `realtime` jobs |
+| `URGENT_DEFAULT_DEADLINE_S` | `600` | Default deadline of an `urgent` `/v1/notify` send that names none |
 
 `validateWorkerConfig` parses all of these at worker boot, and the API parses them (plus the pool
 sizes) before listen via `validateBootConfig`. A bad value exits the process; a value parsed per
@@ -986,7 +978,7 @@ job would throw after the job was popped and drop it.
 call caps urgent throughput at ~0.2 jobs/s; size `WORKER_URGENT_CONCURRENCY` for the urgent rate
 you need times the timeout, or lower the timeout.
 
-**Deadlines.** `Job.deadline` is an absolute epoch-ms. Legacy `/notify` sets it for `realtime` jobs
+**Deadlines.** `Job.deadline` is an absolute epoch-ms. `/v1/notify` sets it for `urgent` sends that name no `deadline`
 to now plus `URGENT_DEFAULT_DEADLINE_S`. `processJob` checks it first, and again before every
 deferral and before scheduling a retry. A job past its deadline is never sent: marker `expired`,
 status `expired` (the error keeps the last provider error, `deadline passed: <error>`),
@@ -1022,7 +1014,7 @@ signals-dpg's; change it there first) and `.claude/rules/api-design.md`. Code: `
   callers match on it; the upper-case machine code is in `code` (derived from `error`, e.g.
   `INSUFFICIENT_SCOPE`). `message` is always present (it repeats `error` where the route had no
   message). Route extras stay at the top level: `required` (403), `kind`/`details` (422),
-  `job_id`/`enqueued`/`reason` (legacy `/notify` dedupe 409), `enqueued:false` (503), the retry
+  the retry
   counts (`POST /failed/retry` 404). Zod 400s keep the `z.formatError` tree at the top level with
   `error: "VALIDATION_ERROR"` and add `errors[]` (JSON Pointers). Success answers, including the
   200 duplicate replays, are unchanged.

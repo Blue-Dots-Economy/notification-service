@@ -529,7 +529,7 @@ export function openApiDocument() {
               reply_to: { type: 'string', format: 'email', description: 'Email deliveries only.' },
               attachments: {
                 type: 'array',
-                description: 'Email deliveries only. Count and total size limits as on `/notify`.',
+                description: 'Email deliveries only. Count and total size limits are set by NOTIFY_ATTACHMENT_MAX_FILES (default 3) and NOTIFY_ATTACHMENT_MAX_TOTAL_BYTES (default 5 MB).',
                 items: {
                   type: 'object',
                   required: ['filename', 'contentType', 'data'],
@@ -567,111 +567,6 @@ export function openApiDocument() {
             ),
             '503': errorBody(
               `network_not_configured: NS_NETWORK is not set; template store unavailable: a template or policy not yet cached could not be read; audit store unavailable (normal and bulk sends); ${AUTH_UNAVAILABLE}`,
-            ),
-          },
-        },
-      },
-      '/notify': {
-        post: {
-          operationId: 'sendNotificationLegacy',
-          summary: 'Queue a notification',
-          description:
-            'Legacy send route, kept until the cutover release. Requires `notify:send`. Also accepts HMAC `v1` signatures (no body digest).',
-          security: sendSecurity,
-          requestBody: {
-            required: true,
-            content: {
-              'application/json': {
-                schema: {
-                  type: 'object',
-                  required: ['channel', 'to', 'template_id', 'variables'],
-                  properties: {
-                    channel: { type: 'string', example: 'email' },
-                    to: { type: 'string', example: 'user@example.com' },
-                    template_id: { type: 'string', example: 'basic_email' },
-                    priority: {
-                      type: 'string',
-                      enum: ['realtime', 'other'],
-                      default: 'other',
-                    },
-                    variables: { type: 'object', additionalProperties: true },
-                    dedupe_id: { type: 'string' },
-                  },
-                },
-                examples: {
-                  email: {
-                    value: {
-                      channel: 'email',
-                      template_id: 'basic_email',
-                      to: 'user@example.com',
-                      priority: 'realtime',
-                      variables: {
-                        fromName: 'Notification Service',
-                        fromEmail: 'no-reply@example.com',
-                        subject: 'Welcome',
-                        html: '<h1>Hello</h1>',
-                        replyTo: 'support@example.com',
-                      },
-                    },
-                  },
-                  sms: {
-                    value: {
-                      channel: 'sms',
-                      template_id: 'login_otp',
-                      to: '+918888888888',
-                      variables: {
-                        message: 'Your OTP is 987654',
-                      },
-                    },
-                  },
-                  whatsapp: {
-                    value: {
-                      channel: 'whatsapp',
-                      template_id: 'dialflow',
-                      to: '+918888888888',
-                      variables: {
-                        contentSid: null,
-                        contentVariables: {},
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            '200': {
-              description:
-                'Job accepted, or suppressed as a duplicate of a send the caller asked to dedupe via `dedupe_id`. Inspect `enqueued`: false means nothing was sent.',
-              content: {
-                'application/json': {
-                  schema: {
-                    type: 'object',
-                    properties: {
-                      job_id: { type: 'string' },
-                      enqueued: { type: 'boolean' },
-                      reason: { type: 'string', enum: ['duplicate'] },
-                    },
-                  },
-                },
-              },
-            },
-            '400': errorBody(
-              'Invalid request (VALIDATION_ERROR, with the Zod format tree beside the problem fields); `Unknown provider channel` / `Unknown template for provider`; or invalid variables (`error` is then the Zod error tree, as before; `code` INVALID_VARIABLES, `errors[]` points under /variables)',
-              { error: { oneOf: [{ type: 'string' }, { type: 'object', additionalProperties: true }], description: 'A string, or the Zod error tree for invalid variables (kept unchanged).' } },
-            ),
-            '401': unauthorized(),
-            '403': forbidden('notify:send'),
-            '503': errorBody(`audit store unavailable (\`enqueued: false\`): the send was not recorded, so it was refused; ${AUTH_UNAVAILABLE}`, {
-              enqueued: { type: 'boolean' },
-            }),
-            '409': errorBody(
-              'duplicate-fallback: suppressed as a duplicate by the fallback content-hash key (no `dedupe_id` was supplied). Nothing was sent. Pass an explicit `dedupe_id` if the send is a deliberate retry.',
-              {
-                job_id: { type: 'string', format: 'uuid' },
-                enqueued: { type: 'boolean' },
-                reason: { type: 'string', enum: ['duplicate-fallback'] },
-              },
             ),
           },
         },
@@ -876,7 +771,7 @@ export function openApiDocument() {
           in: 'header',
           name: 'X-NS-Signature',
           description:
-            'HMAC v2. Send X-NS-Key (key id), X-NS-Timestamp (unix seconds, within 30 s of server time), X-NS-Nonce (unique per request) and X-NS-Signature: v2=<64 lowercase hex>. The signature is HMAC-SHA256 with the key secret over the canonical string METHOD\\npath\\ntimestamp\\nnonce\\nsha256(body), where path includes the query string and the digest is lowercase hex SHA-256 over the exact body bytes (the empty string when there is no body). v1 (METHOD\\npath\\ntimestamp\\nnonce) is accepted only on legacy /notify until the cutover release. Scopes come from the key\'s `scopes` entry in internal-secrets.json (default `notify:send`). Do not send alongside an Authorization header.',
+            'HMAC v2. Send X-NS-Key (key id), X-NS-Timestamp (unix seconds, within 30 s of server time), X-NS-Nonce (unique per request) and X-NS-Signature: v2=<64 lowercase hex>. The signature is HMAC-SHA256 with the key secret over the canonical string METHOD\\npath\\ntimestamp\\nnonce\\nsha256(body), where path includes the query string and the digest is lowercase hex SHA-256 over the exact body bytes (the empty string when there is no body). Scopes come from the key\'s `scopes` entry in internal-secrets.json (default `notify:send`). Do not send alongside an Authorization header.',
         },
       },
     },

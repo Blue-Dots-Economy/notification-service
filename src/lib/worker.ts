@@ -90,8 +90,14 @@ async function holdForToken(
 }
 
 /**
- * Runs one job through its provider, then decides its fate: delivered, scheduled
- * for another attempt with exponential backoff, or moved to the dead-letter queue.
+ * Runs one job: Send API v1 jobs go to processV1Job, which sends the content
+ * rendered at accept and decides the job's fate (delivered, retried with
+ * exponential backoff, fallen through, or dead-lettered).
+ *
+ * A job without a `v1` plan has the legacy shape and can still arrive through
+ * recovery or a DLQ replay. It is never sent: its attempt
+ * is counted and closed `failed`, and it is dead-lettered (dropped when
+ * redacted) with reason `legacy_job_shape`, like any other DLQ reason.
  *
  * Exported for tests; the worker pools are the only production caller.
  * Returns `{ deferredMs }` when the job was deferred (rate limit or a failed
@@ -99,106 +105,9 @@ async function holdForToken(
  */
 export async function processJob(job: Job) {
   if (job.v1) return processV1Job(job);
-  if (isExpired(job)) return expire(job, (job.attempt ?? 0) + 1);
-
-  const provider = providers[job.channel];
-
-  // Before the attempt is counted: a rate-limited job has not been tried, so it
-  // is deferred, not failed, and uses none of its retry budget.
-  const held = await holdForToken(job, job.channel, provider);
-  if (held) return held.result;
-
   job.attempt = (job.attempt ?? 0) + 1;
-
-  if (!provider) {
-    console.log(`Unknown provider, ${fate(job)}:`, job.job_id, job.channel);
-    return dropOrDeadLetter(job, 'unknown_channel');
-  }
-
-  // Resolve a known template name to its provider-side id; when the provider
-  // allows raw ids (SMS) an unknown id is passed through verbatim.
-  const named = provider.templates[job.template_id];
-  const namedBody = provider.bodies?.[job.template_id];
-
-  // A template the provider names with a blank id or body is unconfigured (DLT
-  // approval pending). A blank body must not fall back to the caller's `body`:
-  // that would send caller text under a DLT-approved template id.
-  if (named === '' || namedBody === '') {
-    console.log(
-      `Template '${job.template_id}' is named but not fully configured for the active provider ` +
-        `(id=${named === '' ? 'missing' : 'ok'}, body=${namedBody === '' ? 'missing' : 'ok'}), ${fate(job)}:`,
-      job.job_id
-    );
-    return dropOrDeadLetter(job, 'template_not_configured');
-  }
-
-  const templateId = named ?? (provider.allowRawTemplateId ? job.template_id : undefined);
-  if (!templateId) {
-    console.log(`Unknown provider template, ${fate(job)}:`, job.job_id);
-    return dropOrDeadLetter(job, 'unknown_template');
-  }
-
-  console.log(`Processing ${job.job_id} (attempt ${job.attempt})`);
-
-  // `??`, never `||`: a provider that names the template owns its body (blank was
-  // handled above). Only a raw pass-through id falls back to the caller's body.
-  const body = namedBody ?? job.body;
-
-  await stamp(job, { status: 'dispatching', attemptNo: job.attempt });
-
-  let res: ProviderSendResult;
-  try {
-    res = await provider.send({
-      to: job.to,
-      template_id: templateId,
-      template_key: job.template_id,
-      variables: job.variables,
-      body,
-      job_id: job.job_id,
-    });
-  } catch (err) {
-    // The job is already popped: treat a throw as a retryable failure rather
-    // than dropping it, and let the retry ladder decide its fate.
-    console.log(
-      `Provider threw for ${job.job_id}:`,
-      err instanceof Error ? err.message : String(err)
-    );
-    res = { ok: false, error: 'provider threw', retryable: true };
-  }
-
-  if (!res.ok) {
-    // A permanent failure (unregistered template, rejected sender id) would fail
-    // the same way on every retry, so it goes straight to its terminal fate.
-    if (res.retryable === false) {
-      console.log(`Permanent failure ${fate(job)}: ${job.job_id}${res.error ? ` (${res.error})` : ''}`);
-      return dropOrDeadLetter(job, 'permanent_failure', res.error);
-    }
-
-    if (job.attempt >= MAX_RETRIES) {
-      console.log(
-        `Max retries reached ${fate(job)}: ${job.job_id}${res.error ? ` (${res.error})` : ''}`
-      );
-      return dropOrDeadLetter(job, 'max_retries', res.error);
-    }
-
-    const delay = 5 * Math.pow(2, job.attempt - 1);
-    if (wouldExpire(job, delay * 1000)) return expire(job, job.attempt, res.error);
-    console.log(`Retry scheduled in ${delay}s:`, job.job_id);
-
-    // Retry ZADD and `retry` marker in one MULTI, then the `queued` stamp. The
-    // row stays `dispatching` until the retry is in Redis, so the stale-dispatch
-    // sweep covers a crash: no marker → re-queued; marker → left to the retry set.
-    // Stamping `queued` first would strand the row, as the sweep only re-queues
-    // `dispatching` rows. Stamps are monotonic on (attempt_no, rank).
-    await scheduleRetryWithMarker(job, delay, attemptMarker(job, 'retry', job.attempt + 1));
-    await stamp(job, { status: 'queued', attemptNo: job.attempt + 1, error: res.error });
-    return;
-  }
-
-  // Marker before stamp: a failed `sent` stamp must not let recovery re-send.
-  await markAttempt(job, 'sent', job.attempt);
-  await stamp(job, { status: 'sent', attemptNo: job.attempt, providerMessageId: res.provider_message_id });
-  console.log('Delivered:', job.job_id);
+  console.log(`Legacy-shaped job (no v1 plan), ${fate(job)}:`, job.job_id);
+  return dropOrDeadLetter(job, 'legacy_job_shape');
 }
 
 /** The delivery at `index`, or undefined when the job's plan is missing or malformed. */
@@ -258,8 +167,8 @@ async function fallThrough(job: Job, next: PlannedDelivery, attemptNo: number, e
  * A v1 delivery that cannot succeed (permanent failure or retries exhausted).
  * first_available with a delivery left: close this attempt `failed` and fall
  * through — unless the deadline has passed, when the event expires instead of
- * starting a delivery that could only arrive late. Otherwise the job takes the
- * same fate as a legacy job: dropOrDeadLetter, which closes the attempt itself.
+ * starting a delivery that could only arrive late. Otherwise the job is
+ * dead-lettered (dropOrDeadLetter, which closes the attempt itself).
  */
 async function failDelivery(job: Job, reason: string, error?: string) {
   const next = nextDelivery(job);
@@ -274,9 +183,9 @@ async function failDelivery(job: Job, reason: string, error?: string) {
 
 /**
  * Send API v1: content was rendered and validated at accept, so the worker
- * only sends it (`sendRendered`) and decides its fate. Deadline, vendor token,
- * retry ladder and redaction rules are the legacy path's; the difference is
- * what happens when a delivery cannot succeed (see failDelivery).
+ * only sends it (`sendRendered`) and decides its fate: deadline, vendor token,
+ * retry ladder and redaction rules, with fall-through when a delivery cannot
+ * succeed (see failDelivery).
  */
 async function processV1Job(job: Job) {
   if (isExpired(job)) return expire(job, (job.attempt ?? 0) + 1);

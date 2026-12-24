@@ -53,21 +53,26 @@ describe('openApiDocument', () => {
     expect(JSON.stringify(doc)).not.toContain('NS_ADMIN_KEY_IDS');
   });
 
-  it('requires templates:admin on POST /failed/retry and notify:send on both send routes', () => {
+  it('requires templates:admin on POST /failed/retry and notify:send on POST /v1/notify', () => {
     const doc = openApiDocument() as { paths: Record<string, any> };
     expect(doc.paths['/failed/retry'].post.security).toEqual(ADMIN_SECURITY);
     expect(doc.paths['/failed/retry'].post.responses['403']).toBeDefined();
-    for (const path of ['/v1/notify', '/notify']) {
-      const op = doc.paths[path].post;
-      expect(op.security).toEqual(SEND_SECURITY);
-      expect(op.responses['401'], path).toBeDefined();
-      expect(op.responses['403'], path).toBeDefined();
-    }
+    const op = doc.paths['/v1/notify'].post;
+    expect(op.security).toEqual(SEND_SECURITY);
+    expect(op.responses['401']).toBeDefined();
+    expect(op.responses['403']).toBeDefined();
     for (const path of ['/providers', '/providers/{name}', '/metrics/queue']) {
       const op = doc.paths[path].get;
       expect(op.security).toEqual([{ requestSignature: [] }, { bearerAuth: [] }]);
       expect(op.responses['401'], path).toBeDefined();
     }
+  });
+
+  it('does not document the retired POST /notify or HMAC v1', () => {
+    const doc = openApiDocument() as { paths: Record<string, any>; components: { securitySchemes: Record<string, any> } };
+    expect(doc.paths['/notify']).toBeUndefined();
+    expect(doc.components.securitySchemes.requestSignature.description).not.toContain('v1 (');
+    expect(JSON.stringify(doc)).not.toContain('`/notify`');
   });
 
   it('documents POST /v1/notify', () => {
