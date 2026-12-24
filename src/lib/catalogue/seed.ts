@@ -4,7 +4,7 @@ import { createPolicyDraft, policyRowExists, publishPolicy } from '../policies/r
 import { TemplateError } from '../templates/errors';
 import { createTemplateDraft, publishTemplate, templateRowExists } from '../templates/repo';
 import { channelVendor } from '../templates/vendors';
-import { parseCatalogue, type Catalogue } from './schema';
+import { parseCatalogue, policyEntryKey, templateEntryKey, type Catalogue } from './schema';
 
 const MAX_BYTES = 1024 * 1024;
 const ACTOR = 'system:catalogue';
@@ -14,25 +14,66 @@ export interface SeedReport {
   policies: Record<'created_active' | 'created_draft' | 'exists', number>;
 }
 
-/** Read and validate the catalogue file; null (logged, no values) on any problem. */
-export async function loadCatalogueFile(path: string): Promise<Catalogue | null> {
+/** A catalogue that cannot be seeded. The message names the file and an entry path, never content. */
+export class CatalogueError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CatalogueError';
+  }
+}
+
+/** The paths in an `NS_SEED_FILE` value: comma-separated, trimmed, empty entries ignored. */
+export function seedFilePaths(value: string | undefined): string[] {
+  return (value ?? '').split(',').map((p) => p.trim()).filter((p) => p !== '');
+}
+
+async function readCatalogueFile(path: string): Promise<Catalogue> {
+  let text: string;
   try {
     const stat = await fs.stat(path);
-    if (stat.size > MAX_BYTES) throw new Error(`catalogue file is too large (${stat.size} bytes, limit ${MAX_BYTES})`);
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await fs.readFile(path, 'utf8'));
-    } catch (e) {
-      // A filesystem error carries a code and names the path only; a JSON
-      // parse error can quote file content, so it is replaced.
-      if ((e as NodeJS.ErrnoException).code) throw e;
-      throw new Error('catalogue file is not valid JSON');
-    }
+    if (stat.size > MAX_BYTES) throw new CatalogueError(`catalogue file ${path} is too large (${stat.size} bytes, limit ${MAX_BYTES})`);
+    text = await fs.readFile(path, 'utf8');
+  } catch (e) {
+    if (e instanceof CatalogueError) throw e;
+    throw new CatalogueError(`catalogue file ${path} cannot be read (${(e as NodeJS.ErrnoException).code ?? 'unknown error'})`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    // A JSON parse error can quote file content, so its message is dropped.
+    throw new CatalogueError(`catalogue file ${path} is not valid JSON`);
+  }
+  try {
     return parseCatalogue(raw);
   } catch (e) {
-    console.error(`catalogue not seeded: ${(e as Error).message}`);
-    return null;
+    throw new CatalogueError(`catalogue file ${path}: ${(e as Error).message}`);
   }
+}
+
+function claimKeys(owners: Map<string, string>, keys: string[], path: string, field: 'templates' | 'policies'): void {
+  keys.forEach((k, i) => {
+    const first = owners.get(k);
+    if (first !== undefined) throw new CatalogueError(`catalogue file ${path} repeats an entry from ${first} at ${field}.${i}`);
+    owners.set(k, path);
+  });
+}
+
+/**
+ * Read and validate every catalogue file, refusing a template or policy key
+ * that appears in more than one of them. Throws `CatalogueError`.
+ */
+export async function loadCatalogueFiles(paths: readonly string[]): Promise<Catalogue[]> {
+  const templateOwners = new Map<string, string>();
+  const policyOwners = new Map<string, string>();
+  const catalogues: Catalogue[] = [];
+  for (const path of paths) {
+    const c = await readCatalogueFile(path);
+    claimKeys(templateOwners, c.templates.map(templateEntryKey), path, 'templates');
+    claimKeys(policyOwners, c.policies.map(policyEntryKey), path, 'policies');
+    catalogues.push(c);
+  }
+  return catalogues;
 }
 
 /**

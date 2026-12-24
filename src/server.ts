@@ -7,7 +7,7 @@ import { scrubEndedRecordsSafely } from './lib/audit/scrub.js';
 import { recoverAtBoot, recoverLostJobs } from './lib/audit/recover.js';
 import { validateBootConfig } from './lib/boot-config.js';
 import { describeDbError } from './lib/db/errors.js';
-import { seedBuiltinTemplates } from './lib/templates/seed.js';
+import { seedAtBoot } from './lib/templates/seed.js';
 import { startContent } from './lib/content/resolver.js';
 
 const PORT = process.env.SERVER_PORT || `3000`;
@@ -34,10 +34,10 @@ async function main() {
   // the first run after deploy can be long, and nothing waits on it.
   void scrubEndedRecordsSafely();
   setInterval(() => void scrubEndedRecordsSafely(), maintenanceIntervalMs()).unref();
-  // Non-fatal: a seeding problem must never keep NS from sending.
-  await seedBuiltinTemplates()
-    .then((outcome) => console.log(`Built-in templates: ${outcome}`))
-    .catch((err) => console.error('Built-in template seeding failed:', describeDbError(err)));
+  // A bad catalogue is fatal: the pod exits non-zero and, NS being rolled out
+  // as a rolling update, the old pods keep sending. A database error while
+  // seeding is not fatal: it must never keep NS from sending.
+  await seedAtBoot();
   await app.listen({ port: parseInt(PORT) || 3000, host: '0.0.0.0' });
   spawnWorker();
   // Periodic stale-dispatch sweep; a failure is logged, never thrown.
