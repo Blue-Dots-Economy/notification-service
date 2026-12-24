@@ -1,6 +1,7 @@
-import { loadCatalogueFile, seedCatalogue } from '../catalogue/seed';
+import { CatalogueError, loadCatalogueFiles, seedCatalogue, seedFilePaths } from '../catalogue/seed';
 import type { QueryConfig } from 'pg';
 import { getPool } from '../db/client';
+import { describeDbError } from '../db/errors';
 import { providers } from '../providers';
 import { currentNetwork, NetworkNotConfigured } from '../network';
 import { TemplateError } from './errors';
@@ -36,9 +37,11 @@ function configuredLoginOtpId(sms: { vendor: string; templates: Record<string, s
  * current vendor's configured template is seeded and published, which retires
  * the old vendor's active row — its ids mean nothing to the new vendor.
  *
- * Then, when `NS_SEED_FILE` names a catalogue, every catalogue template and
- * policy that has no row yet is created and published (existing rows always
- * win); the login_otp outcome is still what this returns.
+ * Then every catalogue template and policy listed in `NS_SEED_FILE`
+ * (comma-separated paths) that has no row yet is created and published
+ * (existing rows always win); the login_otp outcome is still what this returns.
+ * Every catalogue is loaded and checked first, so a bad one throws
+ * `CatalogueError` before anything, login_otp included, is seeded.
  *
  * Replicas booting together serialise on a session advisory lock held on a
  * dedicated connection, so the existence check and the create+publish cannot
@@ -90,17 +93,24 @@ export async function seedBuiltinTemplates(): Promise<SeedOutcome> {
   }
 }
 
+/** Rethrows a `CatalogueError` so the boot fails; any other error is logged and the boot continues. */
+export async function seedAtBoot(): Promise<void> {
+  try {
+    console.log(`Built-in templates: ${await seedBuiltinTemplates()}`);
+  } catch (err) {
+    if (err instanceof CatalogueError) throw err;
+    console.error('Built-in template seeding failed:', describeDbError(err));
+  }
+}
+
 async function seedLocked(): Promise<SeedOutcome> {
+  const catalogues = await loadCatalogueFiles(seedFilePaths(process.env.NS_SEED_FILE));
   const outcome = await seedLoginOtp();
   await seedConfiguredTemplates();
-  const file = process.env.NS_SEED_FILE?.trim();
-  if (file) {
-    const catalogue = await loadCatalogueFile(file);
-    if (catalogue) {
-      const report = await seedCatalogue(catalogue);
-      // Counts only: the report never carries template bodies or variable values.
-      console.log(`catalogue ${catalogue.version} seeded: ${JSON.stringify(report)}`);
-    }
+  for (const catalogue of catalogues) {
+    const report = await seedCatalogue(catalogue);
+    // Counts only: the report never carries template bodies or variable values.
+    console.log(`catalogue ${catalogue.version} seeded: ${JSON.stringify(report)}`);
   }
   return outcome;
 }

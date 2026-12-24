@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CatalogueError } from '../../catalogue/seed';
 import { TemplateError } from '../errors';
 
 const client = vi.hoisted(() => ({ query: vi.fn(), release: vi.fn() }));
@@ -14,7 +15,7 @@ const sms = vi.hoisted(() => ({ vendor: 'msg91', renders: 'provider', templates:
 vi.mock('../../providers', () => ({ providers: { sms } }));
 vi.mock('../repo', async (importOriginal) => ({ ...(await importOriginal<typeof import('../repo')>()), ...repo }));
 
-const { seedBuiltinTemplates } = await import('../seed');
+const { seedAtBoot, seedBuiltinTemplates } = await import('../seed');
 
 const textOf = (q: string | { text: string }) => (typeof q === 'string' ? q : q.text);
 
@@ -263,5 +264,27 @@ describe('seedBuiltinTemplates configured template rows', () => {
     await seedBuiltinTemplates();
     const keys = repo.createTemplateDraft.mock.calls.map(([input]) => (input as { templateKey: string }).templateKey);
     expect(keys).toEqual(['login_otp']);
+  });
+});
+
+describe('seedAtBoot', () => {
+  afterEach(() => {
+    delete process.env.NS_SEED_FILE;
+    vi.restoreAllMocks();
+  });
+
+  it('fails the boot on a bad catalogue before seeding anything, login_otp included', async () => {
+    process.env.NS_SEED_FILE = '/nonexistent/ns-catalogue.json';
+    await expect(seedAtBoot()).rejects.toBeInstanceOf(CatalogueError);
+    expect(repo.listTemplates).not.toHaveBeenCalled();
+    expect(repo.createTemplateDraft).not.toHaveBeenCalled();
+    expect(client.release).toHaveBeenCalledWith(undefined);
+  });
+
+  it('logs a database error and lets the boot continue', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    client.query.mockRejectedValue(Object.assign(new Error('connection refused'), { code: '08006', severity: 'FATAL' }));
+    await expect(seedAtBoot()).resolves.toBeUndefined();
+    expect(err).toHaveBeenCalledWith('Built-in template seeding failed:', expect.stringContaining('08006'));
   });
 });

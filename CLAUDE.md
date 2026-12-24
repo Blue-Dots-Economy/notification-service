@@ -517,21 +517,26 @@ network (`MSG91_TEMPLATE_*`, `PINNACLE_TEMPLATE_*`, `PINNACLE_TEMPLATES_FILE`) i
 way, so a deployment's private SMS templates reach the registry. On a configured row whose key is an
 OTP key (`isOtpTemplate`), a variable that omits `sensitive` and has no fixed `value` is seeded
 `sensitive: true`, so the send is redacted whatever priority the caller uses; an explicit
-`sensitive: false` is kept. Seeding is non-fatal (logged, never blocks listen) and is
+`sensitive: false` is kept. Seeding is non-fatal (logged, never blocks listen), except for a bad catalogue (see Catalogue), and is
 skipped when `NS_NETWORK` is unset; a template that fails publish validation is left as a draft and retried next boot.
 
 **Catalogue** (`src/lib/catalogue/`: `schema`, `seed`, `export`; route `src/routes/admin-export.ts`).
 A catalogue is one JSON file `{ version, templates: [...], policies: [...] }` (at most 1 MiB, 500
 templates, 500 policies). Its entries are exactly the admin create bodies, plus an optional
 `provider` on a template, so a catalogue holds only what the admin API accepts. `NS_SEED_FILE`
-names the file; unset, nothing is seeded. A missing, unreadable or invalid file is logged and
-skipped, and the boot always continues.
+names the files, comma-separated (trimmed, empty entries ignored); unset, nothing is seeded.
+- **Load first, fail boot (`loadCatalogueFiles`).** Every file is read and checked before anything,
+  `login_otp` included, is seeded. A missing, unreadable, oversized or invalid file, or a template or
+  policy key (`templateEntryKey`/`policyEntryKey`, the same keys as the in-file duplicate check) in
+  two files, throws `CatalogueError`, naming the file and entry index only, never content.
+  `seedAtBoot` rethrows it, so `main()` exits non-zero; NS is rolled out as a rolling update, so the
+  old pods keep sending. A database error while seeding is logged and the boot continues.
 - **Seed-if-absent (F1-1).** An entry is created only when no row of any status exists for its key:
   a template by `(network, channel, template_key, locale, provider)`, a policy by `(network, domain,
   event_type)`. Existing rows are never updated, retired or replaced, so admin edits survive every
   restart; after seeding, changes go through the admin API.
-- **Boot only (F1-2).** Seeding runs once per boot, after `login_otp` env seeding, templates before
-  policies, under the `notification-service:seed` advisory lock. Replicas booting together
+- **Boot only (F1-2).** Seeding runs once per boot, after `login_otp` env seeding, file by file in
+  list order, templates before policies, under the `notification-service:seed` advisory lock. Replicas booting together
   serialise, and the wait for the lock is bounded at about 2 minutes. A catalogue change reaches a
   cluster at the next rollout.
 - **Providers.** A template entry naming a vendor other than the deployment's is skipped, so one

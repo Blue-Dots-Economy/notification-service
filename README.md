@@ -96,7 +96,7 @@ is for local runs only).
 | `DATABASE_QUERY_TIMEOUT_MS` | `5000` | Client and server-side query timeout |
 | `DATABASE_SSL` | `disable` | `disable` or `require`; `require` verifies the certificate, so supply the CA via `NODE_EXTRA_CA_CERTS` |
 | `NS_NETWORK` | `unknown` | Network recorded on each event |
-| `NS_SEED_FILE` | unset | Catalogue of templates and policies to create when absent, at boot only; see Catalogue below |
+| `NS_SEED_FILE` | unset | Comma-separated catalogue files of templates and policies to create when absent, at boot only; a bad file fails the boot. See Catalogue below |
 | `NS_CONTENT_FILE` | unset | Content file for `content_ref` template variables; unset, they are unavailable. Deployments use `/app/content/content.json` |
 | `NS_CONTENT_PROVIDER` | `configmap` | Content source; `configmap` is the only value |
 | `NS_CONTENT_RELOAD_MS` | `30000` | How often the content file is re-read, 1 to 3600000 |
@@ -368,7 +368,8 @@ latest successful load.
 
 ### Catalogue
 
-`NS_SEED_FILE` names a JSON file of templates and policies. At boot, each entry whose key has no
+`NS_SEED_FILE` names one or more JSON files of templates and policies, separated by commas (spaces
+around a path and empty entries are ignored). At boot, each entry whose key has no
 row of any status is created and published; existing rows are never changed, so admin edits survive
 restarts. Entries use the admin create bodies plus `provider` on a template. SMS and WhatsApp entries
 must name their `provider`; only email entries may omit it, and those seed for the deployment's email
@@ -376,7 +377,12 @@ vendor. An entry for a vendor this deployment does not use is skipped. An entry 
 validation stays a draft and is logged by code; publish it through the admin API. A template with a
 `content_ref` variable publishes only if content is loaded at its first boot; otherwise it, and any
 policy that lists it, stays a draft, so publish them through the admin API once content loads.
-Seeding never blocks the boot, and the file is read only at boot.
+Every file is read and checked before anything is seeded. A missing, unreadable, oversized (over
+1 MiB) or invalid file, or a template `(channel, template_key, locale, provider)` or policy
+`(domain, event_type)` key that appears in two files, fails the boot: nothing is seeded and the pod
+exits non-zero, naming the file and entry index only. Roll NS out as a rolling update so the old pods
+keep sending. A database error while seeding is logged and the boot continues. The files are read
+only at boot.
 
 ```json
 {
