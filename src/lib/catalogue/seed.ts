@@ -22,6 +22,12 @@ export class CatalogueError extends Error {
   }
 }
 
+/** A checked catalogue and the file it came from. */
+export interface LoadedCatalogue {
+  path: string;
+  catalogue: Catalogue;
+}
+
 /** The paths in an `NS_SEED_FILE` value: comma-separated, trimmed, empty entries ignored. */
 export function seedFilePaths(value: string | undefined): string[] {
   return (value ?? '').split(',').map((p) => p.trim()).filter((p) => p !== '');
@@ -63,17 +69,22 @@ function claimKeys(owners: Map<string, string>, keys: string[], path: string, fi
  * Read and validate every catalogue file, refusing a template or policy key
  * that appears in more than one of them. Throws `CatalogueError`.
  */
-export async function loadCatalogueFiles(paths: readonly string[]): Promise<Catalogue[]> {
+export async function loadCatalogueFiles(paths: readonly string[]): Promise<LoadedCatalogue[]> {
   const templateOwners = new Map<string, string>();
   const policyOwners = new Map<string, string>();
-  const catalogues: Catalogue[] = [];
+  const loaded: LoadedCatalogue[] = [];
   for (const path of paths) {
-    const c = await readCatalogueFile(path);
-    claimKeys(templateOwners, c.templates.map(templateEntryKey), path, 'templates');
-    claimKeys(policyOwners, c.policies.map(policyEntryKey), path, 'policies');
-    catalogues.push(c);
+    const catalogue = await readCatalogueFile(path);
+    claimKeys(templateOwners, catalogue.templates.map(templateEntryKey), path, 'templates');
+    claimKeys(policyOwners, catalogue.policies.map(policyEntryKey), path, 'policies');
+    loaded.push({ path, catalogue });
   }
-  return catalogues;
+  return loaded;
+}
+
+/** Load and check every catalogue `NS_SEED_FILE` names. Needs no database. Throws `CatalogueError`. */
+export function loadSeedCatalogues(env: NodeJS.ProcessEnv = process.env): Promise<LoadedCatalogue[]> {
+  return loadCatalogueFiles(seedFilePaths(env.NS_SEED_FILE));
 }
 
 /**

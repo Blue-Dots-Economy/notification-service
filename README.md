@@ -380,7 +380,8 @@ policy that lists it, stays a draft, so publish them through the admin API once 
 Every file is read and checked before anything is seeded. A missing, unreadable, oversized (over
 1 MiB) or invalid file, or a template `(channel, template_key, locale, provider)` or policy
 `(domain, event_type)` key that appears in two files, fails the boot: nothing is seeded and the pod
-exits non-zero, naming the file and entry index only. Roll NS out as a rolling update so the old pods
+exits non-zero, naming the file and entry index only. The files are checked before NS touches the
+database, even when `NS_NETWORK` is unset. Roll NS out as a rolling update so the old pods
 keep sending. A database error while seeding is logged and the boot continues. The files are read
 only at boot.
 

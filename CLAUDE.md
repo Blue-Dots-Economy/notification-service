@@ -35,8 +35,8 @@ This is a **Fastify notification service** that queues and asynchronously proces
 
 1. **API Server** (`src/server.ts`) — Listens on `SERVER_PORT` (default 3000)
    - Registers routes from `src/routes/`
-   - Boot order: `loadSecrets` → migrations (advisory lock) → audit retention → partition maintenance →
-     `recoverLostJobs` → recipient scrub (not awaited) → listen → fork worker. Nothing may touch a table before its migration
+   - Boot order: `loadSecrets` → config validation (`validateBootConfig`, catalogue files) → migrations (advisory lock) → audit retention → partition maintenance →
+     `recoverLostJobs` → recipient scrub (not awaited) → template seeding → listen → fork worker. Nothing may touch a table before its migration
      lands, and recovery runs before the worker drains so recovered jobs join the queue in order.
      A failed migration or invalid config exits non-zero; a failed **boot recovery does not** — it
      is logged and the periodic sweep (every 5 minutes) retries. Config validation
@@ -529,8 +529,10 @@ names the files, comma-separated (trimmed, empty entries ignored); unset, nothin
   `login_otp` included, is seeded. A missing, unreadable, oversized or invalid file, or a template or
   policy key (`templateEntryKey`/`policyEntryKey`, the same keys as the in-file duplicate check) in
   two files, throws `CatalogueError`, naming the file and entry index only, never content.
-  `seedAtBoot` rethrows it, so `main()` exits non-zero; NS is rolled out as a rolling update, so the
-  old pods keep sending. A database error while seeding is logged and the boot continues.
+  `main()` loads them with `loadSeedCatalogues` beside `validateBootConfig`, before migrations and
+  whether or not `NS_NETWORK` is set, and exits non-zero on that error; NS is rolled out as a rolling
+  update, so the old pods keep sending. `seedAtBoot` seeds the loaded catalogues later; a database
+  error there is logged and the boot continues.
 - **Seed-if-absent (F1-1).** An entry is created only when no row of any status exists for its key:
   a template by `(network, channel, template_key, locale, provider)`, a policy by `(network, domain,
   event_type)`. Existing rows are never updated, retired or replaced, so admin edits survive every

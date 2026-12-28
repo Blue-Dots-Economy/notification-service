@@ -1,4 +1,4 @@
-import { CatalogueError, loadCatalogueFiles, seedCatalogue, seedFilePaths } from '../catalogue/seed';
+import { loadSeedCatalogues, seedCatalogue, type LoadedCatalogue } from '../catalogue/seed';
 import type { QueryConfig } from 'pg';
 import { getPool } from '../db/client';
 import { describeDbError } from '../db/errors';
@@ -37,17 +37,19 @@ function configuredLoginOtpId(sms: { vendor: string; templates: Record<string, s
  * current vendor's configured template is seeded and published, which retires
  * the old vendor's active row — its ids mean nothing to the new vendor.
  *
- * Then every catalogue template and policy listed in `NS_SEED_FILE`
- * (comma-separated paths) that has no row yet is created and published
- * (existing rows always win); the login_otp outcome is still what this returns.
- * Every catalogue is loaded and checked first, so a bad one throws
- * `CatalogueError` before anything, login_otp included, is seeded.
+ * Then every template and policy in `catalogues` that has no row yet is
+ * created and published (existing rows always win); the login_otp outcome is
+ * still what this returns. Without `catalogues`, the `NS_SEED_FILE` files are
+ * loaded and checked first, before the network check or any database work, so
+ * a bad one always throws `CatalogueError` and nothing, login_otp included, is
+ * seeded.
  *
  * Replicas booting together serialise on a session advisory lock held on a
  * dedicated connection, so the existence check and the create+publish cannot
  * interleave across replicas.
  */
-export async function seedBuiltinTemplates(): Promise<SeedOutcome> {
+export async function seedBuiltinTemplates(catalogues?: readonly LoadedCatalogue[]): Promise<SeedOutcome> {
+  const loaded = catalogues ?? (await loadSeedCatalogues());
   try {
     currentNetwork();
   } catch (e) {
@@ -80,7 +82,7 @@ export async function seedBuiltinTemplates(): Promise<SeedOutcome> {
       destroyOn(e);
     }
     try {
-      return await seedLocked();
+      return await seedLocked(loaded);
     } finally {
       try {
         await client.query(`SELECT pg_advisory_unlock(hashtext('${SEED_LOCK}'))`);
@@ -93,24 +95,22 @@ export async function seedBuiltinTemplates(): Promise<SeedOutcome> {
   }
 }
 
-/** Rethrows a `CatalogueError` so the boot fails; any other error is logged and the boot continues. */
-export async function seedAtBoot(): Promise<void> {
+/** Seeds catalogues already loaded by `loadSeedCatalogues`; an error is logged and the boot continues. */
+export async function seedAtBoot(catalogues: readonly LoadedCatalogue[]): Promise<void> {
   try {
-    console.log(`Built-in templates: ${await seedBuiltinTemplates()}`);
+    console.log(`Built-in templates: ${await seedBuiltinTemplates(catalogues)}`);
   } catch (err) {
-    if (err instanceof CatalogueError) throw err;
     console.error('Built-in template seeding failed:', describeDbError(err));
   }
 }
 
-async function seedLocked(): Promise<SeedOutcome> {
-  const catalogues = await loadCatalogueFiles(seedFilePaths(process.env.NS_SEED_FILE));
+async function seedLocked(catalogues: readonly LoadedCatalogue[]): Promise<SeedOutcome> {
   const outcome = await seedLoginOtp();
   await seedConfiguredTemplates();
-  for (const catalogue of catalogues) {
+  for (const { path, catalogue } of catalogues) {
     const report = await seedCatalogue(catalogue);
     // Counts only: the report never carries template bodies or variable values.
-    console.log(`catalogue ${catalogue.version} seeded: ${JSON.stringify(report)}`);
+    console.log(`catalogue ${path} (version ${catalogue.version}) seeded: ${JSON.stringify(report)}`);
   }
   return outcome;
 }

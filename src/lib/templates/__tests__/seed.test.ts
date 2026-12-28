@@ -9,8 +9,10 @@ const repo = vi.hoisted(() => ({
   publishTemplate: vi.fn(),
   reapplySeedDraft: vi.fn(),
 }));
-vi.mock('../../db/client', () => ({ getPool: () => ({ connect: async () => client }) }));
-vi.mock('../../network', () => ({ currentNetwork: () => 'n', NetworkNotConfigured: class extends Error {} }));
+const pool = vi.hoisted(() => ({ connect: vi.fn() }));
+const network = vi.hoisted(() => ({ currentNetwork: vi.fn(), NetworkNotConfigured: class extends Error {} }));
+vi.mock('../../db/client', () => ({ getPool: () => pool }));
+vi.mock('../../network', () => network);
 const sms = vi.hoisted(() => ({ vendor: 'msg91', renders: 'provider', templates: {}, configuredTemplates: [] as unknown[] }));
 vi.mock('../../providers', () => ({ providers: { sms } }));
 vi.mock('../repo', async (importOriginal) => ({ ...(await importOriginal<typeof import('../repo')>()), ...repo }));
@@ -26,6 +28,8 @@ const seedDraft = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pool.connect.mockResolvedValue(client);
+  network.currentNetwork.mockReturnValue('n');
   client.query.mockResolvedValue({ rows: [] });
   repo.listTemplates.mockResolvedValue([{ provider: 'msg91' }]);
   process.env.SMS_LOGIN_OTP_TEMPLATE_ID = 'flow-otp';
@@ -267,24 +271,61 @@ describe('seedBuiltinTemplates configured template rows', () => {
   });
 });
 
-describe('seedAtBoot', () => {
+const dbDown = () => Object.assign(new Error('connection refused'), { code: '08006', severity: 'FATAL' });
+const loaded = [{ path: '/app/seed/a.json', catalogue: { version: 'v1', templates: [], policies: [] } }];
+
+describe('catalogue checks', () => {
+  beforeEach(() => {
+    process.env.NS_SEED_FILE = '/nonexistent/ns-catalogue.json';
+  });
+
   afterEach(() => {
     delete process.env.NS_SEED_FILE;
     vi.restoreAllMocks();
   });
 
-  it('fails the boot on a bad catalogue before seeding anything, login_otp included', async () => {
-    process.env.NS_SEED_FILE = '/nonexistent/ns-catalogue.json';
-    await expect(seedAtBoot()).rejects.toBeInstanceOf(CatalogueError);
+  it('fails on a bad catalogue before connecting or seeding anything, login_otp included', async () => {
+    await expect(seedBuiltinTemplates()).rejects.toBeInstanceOf(CatalogueError);
+    expect(pool.connect).not.toHaveBeenCalled();
     expect(repo.listTemplates).not.toHaveBeenCalled();
     expect(repo.createTemplateDraft).not.toHaveBeenCalled();
-    expect(client.release).toHaveBeenCalledWith(undefined);
   });
 
-  it('logs a database error and lets the boot continue', async () => {
+  it('fails on a bad catalogue when the network is unset', async () => {
+    network.currentNetwork.mockImplementation(() => {
+      throw new network.NetworkNotConfigured();
+    });
+    await expect(seedBuiltinTemplates()).rejects.toBeInstanceOf(CatalogueError);
+  });
+
+  it('fails on a bad catalogue when the database cannot be reached', async () => {
+    pool.connect.mockRejectedValue(dbDown());
+    await expect(seedBuiltinTemplates()).rejects.toBeInstanceOf(CatalogueError);
+  });
+
+  it('seeds the catalogues it is given without reading NS_SEED_FILE, naming each file in the log', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(await seedBuiltinTemplates(loaded)).toBe('exists');
+    expect(log).toHaveBeenCalledWith(expect.stringMatching(/^catalogue \/app\/seed\/a\.json \(version v1\) seeded: /));
+  });
+});
+
+describe('seedAtBoot', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs a failed connection after valid catalogues and lets the boot continue', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    client.query.mockRejectedValue(Object.assign(new Error('connection refused'), { code: '08006', severity: 'FATAL' }));
-    await expect(seedAtBoot()).resolves.toBeUndefined();
+    pool.connect.mockRejectedValue(dbDown());
+    await expect(seedAtBoot(loaded)).resolves.toBeUndefined();
+    expect(err).toHaveBeenCalledWith('Built-in template seeding failed:', expect.stringContaining('08006'));
+  });
+
+  it('logs a database error while seeding and lets the boot continue', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    client.query.mockRejectedValue(dbDown());
+    await expect(seedAtBoot(loaded)).resolves.toBeUndefined();
     expect(err).toHaveBeenCalledWith('Built-in template seeding failed:', expect.stringContaining('08006'));
   });
 });

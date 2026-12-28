@@ -59,8 +59,11 @@ describe('loadCatalogueFiles', () => {
   });
 
   it('returns the parsed catalogue for one valid file', async () => {
-    const [c, ...rest] = await loadCatalogueFiles([await write('valid.json', valid)]);
+    const p = await write('valid.json', valid);
+    const [loaded, ...rest] = await loadCatalogueFiles([p]);
     expect(rest).toHaveLength(0);
+    expect(loaded?.path).toBe(p);
+    const c = loaded?.catalogue;
     expect(c?.version).toBe('v1');
     expect(c?.templates).toHaveLength(1);
     expect(c?.policies).toHaveLength(1);
@@ -68,7 +71,7 @@ describe('loadCatalogueFiles', () => {
 
   it('returns every catalogue in list order', async () => {
     const cs = await loadCatalogueFiles([await write('a.json', valid), await write('b.json', other)]);
-    expect(cs.map((c) => c.version)).toEqual(['v1', 'agg-1']);
+    expect(cs.map((c) => c.catalogue.version)).toEqual(['v1', 'agg-1']);
   });
 
   it('fails on a missing file, naming the path', async () => {

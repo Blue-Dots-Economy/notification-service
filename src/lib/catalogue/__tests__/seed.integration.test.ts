@@ -209,9 +209,9 @@ describe('seedBuiltinTemplates with NS_SEED_FILE', () => {
     expect(otp).toHaveLength(1);
     expect(otp[0]).toMatchObject({ provider: 'msg91', providerTemplateId: 'ENV1', createdBy: 'system:seed', status: 'active' });
 
-    const line = log.mock.calls.map((c) => String(c[0])).find((m) => m.startsWith('catalogue v1 seeded: '));
+    const line = log.mock.calls.map((c) => String(c[0])).find((m) => m.startsWith(`catalogue ${process.env.NS_SEED_FILE} (version v1) seeded: `));
     expect(line).toBeDefined();
-    const report = JSON.parse(line!.slice('catalogue v1 seeded: '.length)) as SeedReport;
+    const report = JSON.parse(line!.slice(line!.indexOf(': ') + 2)) as SeedReport;
     expect(report).toEqual({ templates: tpl({ created_active: 1, exists: 1, skipped_vendor: 1 }), policies: pol({ created_active: 1 }) });
     // Counts only: no body or subject reaches the log.
     expect(line).not.toContain('Paused');
@@ -237,7 +237,7 @@ describe('seedBuiltinTemplates with several NS_SEED_FILE paths', () => {
   };
 
   const reports = (log: { mock: { calls: unknown[][] } }): Record<string, SeedReport> => Object.fromEntries(
-    log.mock.calls.map((c) => /^catalogue (\S+) seeded: (.*)$/.exec(String(c[0]))).flatMap((m) => (m ? [[m[1], JSON.parse(m[2])]] : [])),
+    log.mock.calls.map((c) => /^catalogue \S+ \(version (\S+)\) seeded: (.*)$/.exec(String(c[0]))).flatMap((m) => (m ? [[m[1], JSON.parse(m[2])]] : [])),
   );
 
   it('seeds every file, and a restart reports exists', async () => {
