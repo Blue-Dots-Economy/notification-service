@@ -42,3 +42,6 @@ overrides:
   fast-xml-parser@>=5.0.0 <5.5.6: '>=5.5.6'
   fast-xml-parser@>=5.0.0 <5.5.7: '>=5.5.7'
   fast-xml-parser@>=5.0.9 <=5.3.3: '>=5.3.4'
+  # semver 7.x before 7.8.6 carries a security advisory (Dependabot alert #77).
+  # Bounded to the 7.x line so it cannot pull a 6.x consumer across a major.
+  semver@>=7.0.0 <7.8.6: 7.8.6
