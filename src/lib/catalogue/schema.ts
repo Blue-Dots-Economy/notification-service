@@ -61,6 +61,16 @@ export type Catalogue = z.infer<typeof CatalogueSchema>;
 export type TemplateEntry = z.infer<typeof TemplateEntrySchema>;
 export type PolicyEntry = z.infer<typeof PolicyEntrySchema>;
 
+/** Identity of a template entry, within one catalogue file and across files. */
+export function templateEntryKey(t: TemplateEntry): string {
+  return [t.channel, t.template_key, t.locale ?? '', t.provider ?? ''].join('\u0000');
+}
+
+/** Identity of a policy entry, within one catalogue file and across files. */
+export function policyEntryKey(p: PolicyEntry): string {
+  return [p.domain ?? '', p.event_type ?? ''].join('\u0000');
+}
+
 /**
  * Validate a catalogue as a whole: one invalid entry rejects the file, so a
  * seed is never partial. Errors name paths only — template bodies are not log data.
@@ -74,13 +84,13 @@ export function parseCatalogue(raw: unknown): Catalogue {
   const c = parsed.data;
   const seenT = new Set<string>();
   c.templates.forEach((t, i) => {
-    const k = [t.channel, t.template_key, t.locale ?? '', t.provider ?? ''].join('\u0000');
+    const k = templateEntryKey(t);
     if (seenT.has(k)) throw new Error(`catalogue has a duplicate template at templates.${i}`);
     seenT.add(k);
   });
   const seenP = new Set<string>();
   c.policies.forEach((p, i) => {
-    const k = [p.domain ?? '', p.event_type ?? ''].join('\u0000');
+    const k = policyEntryKey(p);
     if (seenP.has(k)) throw new Error(`catalogue has a duplicate policy at policies.${i}`);
     seenP.add(k);
   });

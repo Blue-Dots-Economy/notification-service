@@ -22,7 +22,7 @@ import { listPolicies, resolvePolicy, retirePolicy } from '../../policies/repo';
 import { createTemplateDraft, listTemplates, resolveTemplate } from '../../templates/repo';
 import { seedBuiltinTemplates } from '../../templates/seed';
 import { parseCatalogue } from '../schema';
-import { seedCatalogue, type SeedReport } from '../seed';
+import { CatalogueError, seedCatalogue, type SeedReport } from '../seed';
 
 const raw = (over: Record<string, unknown> = {}) => ({
   version: 'v1',
@@ -209,24 +209,63 @@ describe('seedBuiltinTemplates with NS_SEED_FILE', () => {
     expect(otp).toHaveLength(1);
     expect(otp[0]).toMatchObject({ provider: 'msg91', providerTemplateId: 'ENV1', createdBy: 'system:seed', status: 'active' });
 
-    const line = log.mock.calls.map((c) => String(c[0])).find((m) => m.startsWith('catalogue v1 seeded: '));
+    const line = log.mock.calls.map((c) => String(c[0])).find((m) => m.startsWith(`catalogue ${process.env.NS_SEED_FILE} (version v1) seeded: `));
     expect(line).toBeDefined();
-    const report = JSON.parse(line!.slice('catalogue v1 seeded: '.length)) as SeedReport;
+    const report = JSON.parse(line!.slice(line!.indexOf(': ') + 2)) as SeedReport;
     expect(report).toEqual({ templates: tpl({ created_active: 1, exists: 1, skipped_vendor: 1 }), policies: pol({ created_active: 1 }) });
     // Counts only: no body or subject reaches the log.
     expect(line).not.toContain('Paused');
     expect(line).not.toContain('{{');
   });
 
-  it('a missing or invalid seed file is logged and skipped; login_otp seeding still runs', async () => {
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+  it('a missing or invalid seed file fails the seed before login_otp or any catalogue entry is seeded', async () => {
     process.env.SMS_LOGIN_OTP_TEMPLATE_ID = 'ENV1';
     process.env.NS_SEED_FILE = path.join(dir, 'does-not-exist.json');
-    expect(await seedBuiltinTemplates()).toBe('seeded_active');
+    await expect(seedBuiltinTemplates()).rejects.toBeInstanceOf(CatalogueError);
     process.env.NS_SEED_FILE = await seedFile({ version: 'v1', templates: [{ channel: 'email' }] });
-    expect(await seedBuiltinTemplates()).toBe('exists');
-    expect(err).toHaveBeenCalledTimes(2);
-    expect(await listTemplates({})).toHaveLength(1);
+    await expect(seedBuiltinTemplates()).rejects.toBeInstanceOf(CatalogueError);
+    expect(await listTemplates({})).toHaveLength(0);
+    expect(await listPolicies({})).toHaveLength(0);
+  });
+});
+
+describe('seedBuiltinTemplates with several NS_SEED_FILE paths', () => {
+  const aggregator = {
+    version: 'agg-1',
+    templates: [{ channel: 'email', template_key: 'aggregator.invite', subject: 'Invite', body_html: '<p>Hi {{name}}</p>', variables: [{ name: 'name' }] }],
+    policies: [{ event_type: 'aggregator.invite', mode: 'first_available', channels: [{ channel: 'email', template_key: 'aggregator.invite' }] }],
+  };
+
+  const reports = (log: { mock: { calls: unknown[][] } }): Record<string, SeedReport> => Object.fromEntries(
+    log.mock.calls.map((c) => /^catalogue \S+ \(version (\S+)\) seeded: (.*)$/.exec(String(c[0]))).flatMap((m) => (m ? [[m[1], JSON.parse(m[2])]] : [])),
+  );
+
+  it('seeds every file, and a restart reports exists', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    process.env.NS_SEED_FILE = ` ${await seedFile(raw())} ,, ${await seedFile(aggregator)} `;
+    await seedBuiltinTemplates();
+    expect(reports(log)).toEqual({
+      v1: { templates: tpl({ created_active: 2, skipped_vendor: 1 }), policies: pol({ created_active: 1 }) },
+      'agg-1': { templates: tpl({ created_active: 1 }), policies: pol({ created_active: 1 }) },
+    });
+    expect((await resolvePolicy('seeker', 'aggregator.invite'))?.status).toBe('active');
+
+    log.mockClear();
+    await seedBuiltinTemplates();
+    expect(reports(log)).toEqual({
+      v1: { templates: tpl({ exists: 2, skipped_vendor: 1 }), policies: pol({ exists: 1 }) },
+      'agg-1': { templates: tpl({ exists: 1 }), policies: pol({ exists: 1 }) },
+    });
+    expect(await listTemplates({})).toHaveLength(3);
+    expect(await listPolicies({})).toHaveLength(2);
+  });
+
+  it('a bad second file seeds nothing from either file, login_otp included', async () => {
+    process.env.SMS_LOGIN_OTP_TEMPLATE_ID = 'ENV1';
+    const clash = { ...aggregator, policies: raw().policies };
+    process.env.NS_SEED_FILE = `${await seedFile(raw())},${await seedFile(clash)}`;
+    await expect(seedBuiltinTemplates()).rejects.toThrow(/repeats an entry from .* at policies\.0$/);
+    expect(await listTemplates({})).toHaveLength(0);
     expect(await listPolicies({})).toHaveLength(0);
   });
 });
